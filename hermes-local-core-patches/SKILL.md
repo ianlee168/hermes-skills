@@ -1,7 +1,7 @@
 ---
 name: hermes-local-core-patches
 description: Use when Hermes core patches vanish after an update.
-version: 1.0.0
+version: 1.1.0
 author: 50.110 bot
 license: MIT
 metadata:
@@ -29,9 +29,19 @@ metadata:
 | weixin | `plugins/platforms/weixin/adapter.py` | `gateway/platforms/weixin.py` |
 | cron 扫描 | `cron/prompt_scan.py` | `tools/cronjob_prompt_scan.py` |
 
-checkout = `C:\Users\<user>\AppData\Local\hermes\hermes-agent`（git install，当前 detached HEAD，正常）。
+checkout（两台机器都要打，别只修一台）：
+
+| 主机 | HERMES_HOME | checkout | python |
+|---|---|---|---|
+| 50.110 Windows | `C:\Users\<user>\AppData\Local\hermes` | `<home>\hermes-agent`（git install，detached HEAD 正常） | `installs/*/environments/*/venv/Scripts/python.exe` |
+| 50.161 Linux | `~/.hermes` | `~/.hermes/hermes-agent` | `~/.hermes/hermes-agent/.venv/bin/python`（探针要 `PYTHONPATH=$PWD`；`-I` 隔离模式会 `ModuleNotFoundError: cron`） |
+
+**两台的代码树各自独立**：110 打过不代表 161 有。报告说「补丁没了」时先确认说的是哪台——161 的 update
+是每天 08:00 跑 `~/.hermes/scripts/auto_update_hermes.sh`，而且 161 只接了 telegram（weixin 补丁在那边
+是备用，但 cron 扫描补丁在那边天天要用）。
 旧文档在 161 的 `~/.hermes/profiles/webui-hermes/skills/.archive/hermes-webui-ops/references/local-core-patches.md`，
-内容对但路径全旧，别照抄。
+内容对但路径全旧（`gateway/platforms/weixin.py`、`tools/cronjob_prompt_scan.py` 都不存在），
+现路径版见本 skill 的 `references/local-core-patches.md`。
 
 ## 补丁内容
 
@@ -52,10 +62,19 @@ checkout = `C:\Users\<user>\AppData\Local\hermes\hermes-agent`（git install，�
 ## 验 + 重打
 
 ```bash
-cd /c/Users/ianle/AppData/Local/hermes
-python patches/verify_and_reapply.py           # 静态 grep + 行为探针，两个都过才算好
-python patches/verify_and_reapply.py --apply   # 有缺项就 git apply 最近一份 patch
+# 一把打（幂等：已打过的锚点自动 skip；跨平台，两台都能跑）
+python patches/apply_local_patches.py                      # 默认 $HERMES_HOME/hermes-agent
+python patches/apply_local_patches.py ~/.hermes/hermes-agent
+# 验（静态 grep + 行为探针，两个都过才算好；缺了 --apply 会自动 git apply 最近一份 patch）
+python patches/verify_and_reapply.py
+python patches/verify_and_reapply.py --apply
 ```
+
+两台的 update 脚本都已接上自动校验：
+- 50.110：`scripts/auto-upgrade-tools.sh`（cron `tool-auto-upgrade-3d`，每 3 天 20:00）
+- 50.161：`~/.hermes/scripts/auto_update_hermes.sh`（每天 08:00 紧跟 update 之后）
+
+两条都是「健康时静默、丢了自己 `git apply` 回来并告警」，行为已用「HEAD worktree 未打补丁」的真故障验过。
 
 行为探针期望值（脚本已内置）：裸 `rm -rf /` → `Blocked`；围栏块里同样的串 → 放行；
 `hasattr(plugins.platforms.weixin.adapter, "resolve_channel_prompt")` → True。
@@ -105,6 +124,22 @@ grep -ac "pausing for 10 minutes" .../adapter*.pyc                              
 
 运行期日志里的模块名是 `hermes_plugins.platforms__weixin.adapter` —— 合成命名空间，
 映射到同一个 `plugins/platforms/weixin/adapter.py`，不是副本，别去追另一个文件。
+
+### 50.161（Linux，systemd）
+
+两个服务都要重启才都加载新代码：`hermes-gateway.service` 和 `hermes-gateway-webui-hermes.service`
+（`systemctl --user list-units | grep hermes` 会列出来）。
+
+```bash
+cd ~/.hermes/hermes-agent && git status --short          # 两个 .py 应是 M
+systemctl --user restart hermes-gateway hermes-gateway-webui-hermes
+systemctl --user is-active hermes-gateway hermes-gateway-webui-hermes
+grep -c "pausing for 5 seconds" plugins/platforms/weixin/__pycache__/adapter*.pyc   # 1（重启后生成）
+```
+
+在 161 上跑探针的两个必踩坑：必须用 `~/.hermes/hermes-agent/.venv/bin/python`（tools/python-3.x 那个
+裸解释器没有 ruamel/yaml 依赖 → `ModuleNotFoundError`），并且 `PYTHONPATH=$PWD`（启动器的 `-I`
+隔离模式不带 cwd）。
 
 ## 坑
 
