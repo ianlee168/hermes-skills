@@ -22,7 +22,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-HERMES_HOME = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "hermes"
+HERMES_HOME = Path(os.environ.get("HERMES_HOME") or "").expanduser() if os.environ.get("HERMES_HOME") else (
+    (Path(os.environ["LOCALAPPDATA"]) / "hermes") if os.environ.get("LOCALAPPDATA") and (Path(os.environ["LOCALAPPDATA"]) / "hermes").is_dir()
+    else Path.home() / ".hermes")
 CHECKOUT = Path(os.environ.get("HERMES_INSTALL_DIR", str(HERMES_HOME / "hermes-agent")))
 PATCH_DIR = HERMES_HOME / "patches"
 
@@ -50,10 +52,14 @@ print("PROBE_WEIXIN=" + ("OK" if hasattr(w, "resolve_channel_prompt") else "MISS
 def find_python() -> str:
     """The managed interpreter that owns the checkout's dependencies."""
     for pat in (
-        str(HERMES_HOME / "installs" / "*" / "environments" / "*" / "venv" / "Scripts" / "python.exe"),
-        str(CHECKOUT / ".venv" / "Scripts" / "python.exe"),
-        str(HERMES_HOME / "tools" / "python-*" / "python.exe"),
+        str(CHECKOUT / ".venv" / "bin" / "python"),
         str(CHECKOUT / "venv" / "bin" / "python"),
+        str(HERMES_HOME / "hermes-agent" / ".venv" / "bin" / "python"),
+        str(HERMES_HOME / "hermes-agent" / "venv" / "bin" / "python"),
+        str(HERMES_HOME / "installs" / "*" / "environments" / "*" / "venv" / "Scripts" / "python.exe"),
+        str(HERMES_HOME / "hermes-agent" / ".venv" / "Scripts" / "python.exe"),
+        str(HERMES_HOME / "hermes-agent" / "venv" / "Scripts" / "python.exe"),
+        str(HERMES_HOME / "tools" / "python-*" / "python.exe"),
     ):
         hits = sorted(glob.glob(pat))
         if hits:
