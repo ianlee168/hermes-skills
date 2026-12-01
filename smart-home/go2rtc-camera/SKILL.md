@@ -33,12 +33,30 @@ triggers:
 
 | 症状 | 第一步 |
 |------|--------|
-| Frigate 没画面 / `No frames received` | 查 `/api/streams`:`{}` → streams 节被清空,从备份恢复;有 producer 但 bytes 不动 → 分辨 401 还是静默失速(见下) |
+| Frigate 没画面 / `No frames received` | 查 `/api/streams`:`{}` → streams 节被清空,从备份恢复;有 producer 但 bytes 不动 → 分辨 401 / 静默失速 / 旧版 CS2 缓冲溢出(见下) |
 | `pop buffer is full` / `xiaomi/miss` | 静默失速前兆,见「静默失速」节 |
 | `i/o timeout` | 确认 DID 是否变了(摄像头 IP 改了 = DID 变了) |
 | `401 Unauthorized` | **2026-08-27 起 restart 不再够**(风控升级)→ 走 WebUI 验证码登录流程(见下) |
 | `read-only file system` | docker-compose.yml 挂载是 `:ro`,改成 `:rw` |
 | Load Devices 无响应 | 检查 NAS 网络能不能访问 `api.io.mi.com` |
+
+---
+
+## ⚠️ 版本坑:1.9.14 的 CS2 缓冲溢出会周期性拆流(2026-12-01 定案,现固定 1.10.0)
+
+**症状**:画面时好时坏;`docker logs go2rtc | grep -c "pop buffer is full"` 一小时 **3000~4800 条**(平均<2 秒一条),每 ~110-150 秒升级成一次完整断流 + 重新 dial;日志里 `cs2: pop buffer is full` 与 `retry=0 to url=xiaomi://...` 成对出现。最终某次重拨**握手成功却再也不出数据** → 静默失速,黑屏数小时也没人发现。
+
+**根因**:go2rtc ≤1.9.14 的 xiaomi/cs2 媒体通道 pop buffer **硬编码 100 包**,消费端稍慢(相机 Wi-Fi 抖动、Frigate 5fps 探测)就溢出,溢出被当**致命错误**,整条相机连接被拆掉重来;1.9.14 另有 "CS2 handshake stalling when the first probe write fails"(首探针写失败后握手卡死)缺陷,就是长时间黑屏的直接死因。
+
+**修复**:升级到 **v1.10.0**(2026-11-29 发布),Xiaomi 相关条目:CS2 pop buffer 错误带队列深度(#2385/#2280/#2307/#2377)、关闭 CS2 会话释放相机流槽(#2728)、**修 CS2 首探针写失败导致的握手卡死(#2686/#2393)**、CS2 保活 ping(#2755)。
+```bash
+cd /mnt/user/appdata/go2rtc && cp go2rtc.yaml go2rtc.yaml.bak-$(date +%Y%m%d-%H%M%S) && cp docker-compose.yml docker-compose.yml.bak-$(date +%Y%m%d-%H%M%S)
+sed -i 's|image: alexxit/go2rtc:latest|image: alexxit/go2rtc:1.10.0|' docker-compose.yml && docker compose pull && docker compose up -d
+```
+**验收(升级后实测)**:`pop buffer` 计数 **0**、断流重拨几乎消失(只剩开机握手 1 次)、`bytes_recv` 稳定增长、Frigate 录像无缺口、`camera_fps` 反而更高(5.1 → 7.1)。
+**回滚**:把 image 改回 `alexxit/go2rtc:1.9.14` + `docker compose up -d`。
+
+> ⚠️ `image: ...:latest` 只是标签,**不会自己跟随上游更新**;容器不重建就永远停在旧版本。升级必须显式钉版本号。
 
 ---
 
