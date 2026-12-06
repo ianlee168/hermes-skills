@@ -65,10 +65,21 @@ tool_call(calls=[{name:"computer_use", arguments:{action:"capture", app:"notepad
 - 用 `element=N` 最安全;非要 `coordinate=[x,y]` 时,必须按原生坐标系给值,
   别把截图里量到的像素直接填进去。
 
-**2. 现代/ XAML / UWP / Win11 记事本类目标:background 输入常常"送出去但没落地"。**
-实测 `action=type, delivery_mode=background` 到 Win11 记事本(新版 RichEditD2D),
-返回 `ok=true` 但文档仍是 0 字符 —— PostMessage 被目标的输入管线忽略。
-判定:看状态栏字符数或重截图,**不看 `ok`**。
+**2. 后台输入不是"不能",而是"看目标类型"(2026-12-07 双向实测)。**
+- **经典 Win32 目标 → 后台真能干活。** Notepad++(Scintilla)后台 `type` 24 字符全部落地
+  (AX 里 Pane label 与状态栏 `长度: 24` 都一致),整个过程 Hermes 一直在前台,
+  用户光标和焦点未被抢。cua 官方 demo 里的 macOS TextEdit/Contacts 也属这一类。
+- **现代 Win11 记事本(XAML/RichEditD2D)→ 后台白给。** `delivery_mode=background`
+  返回 `ok=true` 但文档仍是 0 字符 —— PostMessage 被目标输入管线忽略,必须升 foreground。
+- 判定永远看**目标自己汇报的状态**(字符数/行号/字段值),不看 `ok`。
+
+**2b. 输入动作有粘性目标,先 capture 再动。** 直接 `type/app='X'` 会报
+`input_target_mismatch`:"input actions always hit the sticky target from the last
+capture/focus_app"。先 `capture(app='X')` 定住目标,再发输入;换应用必须重新 capture。
+
+**2c. 好消息:很多点击走 UIA 而不是合成鼠标。** 实测点 Notepad++ 标签页返回
+`route: accessibility`(`UIA SelectionItem.Select`)—— 不移动光标、不需要前台,比坐标点击稳。
+优先用 `element=N` 让驱动自己选路由(accessibility > 合成事件 > 像素)。
 
 **3. foreground 能落字,但长文本和中文会被压坏。** 实测发 23 字符
 `"CUA probe line1 中文测试 OK"`,落地只有 10 字符 `"CUA   KKKK"` ——
