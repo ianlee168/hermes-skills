@@ -244,6 +244,11 @@ curl -s http://192.168.50.1:6700/api/run/<cron_id> \
    - **DevTools 双击截断坑**: `smac` 的完整格式为 `<10位ts>-<43位base64hash>`（如 `1793820177-1pbj_...`）。在浏览器 DevTools Cookies 表格中双击值时，连字符 `-` 会被当做单词边界，导致极易只复制到前半段时间戳而漏掉哈希签名！缺少后半段签名访问接口依然会被 403 盾拦截。提取时必须整格复制或从 Network 请求头 `Cookie:` 整行抽取。
    - **凭据结构全集**: NodeSeek 完整 Cookie 包含 `session`（32位）、`smac`（54位）、`pjwt` 与 `cf_clearance`。将 Network 请求头整段 Cookie（含 clearance）填入 `NODESEEK_COOKIE` 最抗 Cloudflare 拦截。
    - **脚本防御修补**: 在 `response.json()` 前增加 `if response.status_code == 403 or "Just a moment" in response.text:`，转为清晰提示「Cookie已失效或触发Cloudflare盾 (HTTP 403)」，避免上报未捕获异常。
+   - **第二次自然到期(2026-12-05)复核 30 天整**: 11-05 03:22 抓的 cookie → 12-04 最后一次签到成功 → 12-05 起连续 403。说明寿命是 **30 天**(10-02→11-02 那次算成 31 天是取整误差)。判据只看两处: env 里 `smac` 的 ts + 日志里最后一次成功/第一次 403 的日期, 两者差 ~30 天即可定论为自然到期, 不必再折腾抓法/IP。
+   - **本机隔离探针(可复用, 不打印凭证)**: `D:/hermes-test/nodeseek_probe.py` + `D:/hermes-test/.venv_ns`(curl_cffi 0.17)。从 Windows 本机打只读端点 `GET /api/account/credit/page-1`, 分五组对照——**空 Cookie / 仅 smac / 去掉 session** 全部返回 `HTTP 500 {"message":"USER NOT FOUND",...}` (=已放行、只是未登录); **带 session** 立刻 `HTTP 403 Just a moment...` → 100% 确诊 session 失效被 CF 阻止, 不是 IP/UA/依赖问题。同一 WAN 出口下本机探针与 50.1 旁路结果一致, 不必进容器。
+   - **本机 Chrome 副本里 NodeSeek 是未登录态(2026-12-06 实测)**: Hermes 的 local browser profile 只有 `colorscheme / sortBy / hmti_ / cf_clearance`, **没有 session/smac/pjwt** → 无法自动偷 Cookie; 真 Chrome 的 Cookies 库被独占锁(WinError 32)又读不了 → 只能请用户在已登录浏览器里重抓。抓法提示: F12 → Network → 任一 nodeseek 请求 → Request Headers 的 **Cookie 整行**复制(别在 Cookies 面板双击, `-` 会被当单词边界截断 smac 后半段)。
+   - **脚本假成功已修(2026-12-06)**: 原版签到失败也走到结尾、**退出码 0**, 面板显示「完成 ✅」, 只有 TG 才知道失败。现版: ① 启动打印每个账号 `Cookie 已用 N 天, 剩余约 M 天(按 30 天寿命)`; ② 剩余 ≤5 天时在成功通知里附「⚠️ Cookie 仅剩约 N 天寿命」; ③ 有账号失败则汇总并 `sys.exit(1)` → 日志尾 `## 失败 ❌(退出码 1)`。
+   - **改这类脚本后必须端到端验**: 用 `POST /api/envs` 建临时 `MAX_RANDOM_DELAY=90` → `PUT /api/crons/run ["<id>"]` → 约 2.5 分钟后读最新日志确认「已用天数」与 `## 失败 ❌(退出码 1)` → 验完 `PUT /api/envs/disable ["<env id>"]`(停用而非删除, 免踩删除红线)。`PUT /api/scripts` 的响应会**回显整个脚本正文**, 复核用 md5 比对回读内容而不是打印。
 
 ### crond 真实链路的三个事实 (2026-10-02 实测, 2.22)
 
@@ -582,11 +587,9 @@ MS Rewards 签到容器等其它 cron 服务要推 telegram 时,复用青龙 con
 
 **分享版脚本依赖在容器重建后会丢**: 捷停车报「JWT库错误」其实是 jwt 模块压根没装(`pip3 uninstall jwt` 会说 not installed)→ 装 `pyjwt`;NodeSeek 签到报 `ModuleNotFoundError: No module named 'curl_cffi'` 同理。青龙容器升级/重建（如升至 2.23.0）会重置系统级 site-packages，需一并补齐：`docker exec qinglong pip3 install pyjwt "httpx[http2]" httpx-socks python-dotenv pycryptodome curl_cffi -i https://pypi.tuna.tsinghua.edu.cn/simple`，并在 `Dependences` 表（type=1）中补增记录。装完捷停车仍 502 = YYB-Go 账号问题,不是依赖。
 
-**捷停车的第二个独立故障(2026-11-11 实测)**: 日志 `❌ 程序异常: Using http2=True, but the 'h2' package is not installed` —— 容器里 httpx 有了但 h2 没装(httpcore 在、h2 缺)。修: `docker exec qinglong pip3 install --no-cache-dir "httpx[http2]" -i 清华源`,装完 `python3 -c "import h2,httpx;httpx.Client(http2=True)"` 验证。注意它是**另一个故障**,修完仍会回到 YYB-Go 502——别以为没修好。
+### YYB-Go 登录态巡检 + 强提醒(任务名「YYB-Go登录态巡检」)
 
-### YYB-Go 登录态巡检 + 强提醒(2026-11-11 建,任务 id 2368)
-
-阿维塔/捷停车 挂掉时面板上任务仍显示「启用/空闲」,只有日志里有 502,容易连挂 9 天没人发现(实测 11-03→11-11)。已建常驻巡检:
+阿维塔/捷停车 挂掉时面板上任务仍显示「启用/空闲」,只有日志里有 502;不巡检就会静默连挂多天(实测 11-03→11-11)。已建常驻巡检:
 
 - 脚本 `scripts/yyb_watch.py`(宿主 `/mnt/user/appdata/qinglong/scripts/`),任务 `task yyb_watch.py`,排期 `10 10,21 * * *`(10:10 / 21:10,分别覆盖 00:28 阿维塔与 09:00 捷停车之后)
 - 三层判据: ① `/health` 不通=服务层 ② `/wxapp/getCode` 返回 502=凭据层(要重扫码) ③ 阿维塔 `thirdLogin` 拿到 code 但 `loginToken` 为空(`bindAccountFlag=0`)=该微信未绑阿维塔(要先在小程序登录一次)
@@ -594,6 +597,7 @@ MS Rewards 签到容器等其它 cron 服务要推 telegram 时,复用青龙 con
 - 参数: `--json`(单行 JSON,供别的 cron/Hermes 复用) `--no-push` `--force-push`
 - 通道事实(2026-11-11 实测): 50.110 上 `hermes send -t weixin` 需用户近期给 bot 发过消息,否则 `iLink sendmessage session not ready: ret=-2` 静默失败;`hermes send -t telegram` 在 110 **未配置**。所以巡检推送统一走青龙 config.sh 里的 TG bot(24/7 在 NAS 上跑),别指望微信通道当主告警。
 - 微信 iLink 通道只在用户刚发过消息的窗口内可用,写告警脚本时一律 try 微信→失败再 fallback TG。
+- 建完必做**双向验证**,否则等于没做: 故障态跑一次不带 `--no-push`,确认判据命中且 TG 返回 `"ok":true`;修好后(如重扫码)再跑一次,确认输出 `✅ 正常`、状态文件 `streak` 归零、**不发消息**。只建任务不测 = 没做完。
 
 ## Pitfalls
 
@@ -613,6 +617,7 @@ MS Rewards 签到容器等其它 cron 服务要推 telegram 时,复用青龙 con
 - `references/yyb-go-wechat-login.md` — YYB-Go(微信登录)部署 + 阿维塔/捷停车签到两案例:风控110000根因(绑错微信)、JWT字段漂移、config.json子目录隔离、静默失败调试法(2026-08-31)
 - `references/security-audit.md` — 青龙安全审计三步法(版本/暴露/入侵痕迹) + 2.20.2 红线含义 + 重装保数据事实 + 本机基线(2026-09-01)
 - `scripts/ql_log_timeline.py` — 任务逐日失败时间线(纯 stdlib): `--match avatr` / `--dirs avatr_sign jesting_jesting` 列出每份日志的 `OK/FAIL` 与首个错误行,用来回答「任务从哪天起坏」;自动从任务命令推出日志目录名,不打印凭证
+- `scripts/yyb_watch.py` — YYB-Go 登录态巡检(服务层 health / 凭据层 getCode 502 / 绑定层 thirdLogin token 三层判据,带连续异常天数,异常推 TG、正常静默): `--json` 单行输出供其它 cron 复用、`--no-push` 只体检、`--force-push` 测通道
 - `scripts/ql_stale_status.py` — 「运行中」残留体检/复位(无需宿主机 ssh): 列出 `pid` 非空或 `status=0`(运行中)的行,`--fix` 则在容器内逐行 `/proc/<pid>` 验活、备份 DB、把"进程已不存在"的行复位成 `status=1`(该任务启用)/`2`(该任务停用)+`pid=NULL`,并打出后续必做项(硬刷页面/删临时任务)
 - `scripts/ql_env_segment.py` — env 分段写入助手(纯 stdlib,凭证不回显): `--show` 只看 pin/长度结构、`--add 'pin=..;wskey=..;'` 按 pin 增/换某账号段、`--value` 整值覆盖;写前打旧结构、写后回读复核
 - `scripts/jd_ck_probe.py` — 写进 `JD_COOKIE` **之前**预检一条 JD 凭证: 从容器内打 `me-api` 判 200/1001,顺带识别 75 位网页版 vs 83 位 `app_open` App 版形态(互加前缀必失败),全程不打印凭证本体
