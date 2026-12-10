@@ -1,6 +1,6 @@
 ---
 name: microsoft-rewards-signin
-description: Use when 维护 Rewards 签到容器(Unraid docker)。登录失败排查、开关、日报。
+description: Use when Rewards 签到容器(Unraid)登录/签到/兑换市场出问题。
 tags: [docker, unraid, microsoft, rewards, bing, signin, telegram]
 ---
 
@@ -78,6 +78,26 @@ services:
 - 顺手把**本国市场能兑什么**列给用户(实测韩国区: 컬처랜드 상품권 4,595 分 / Overwatch 金币 4,800 / Sea of Thieves 1,500 / Roblox 卡 13,200 / **Total Prize Drop 抽奖入场 0 分免费**)。注意各自市场的硬门槛: 韩国区实物/礼品券通常要韩国手机号/地址验证,游戏内代码类最容易拿。
 - 附: 容器赚分用的 `ACCOUNT_1_GEO_LOCALE`(本例 CN)与账号真实市场(韩国)不一致不影响余额,只影响每天能领到的活动/连续任务;要改成与市场一致需重建容器并观察 1-2 天。
 
+## 实测(2026-12-08): 换对密码 ≠ 签到恢复, 两个故障要分开修
+
+- 症状: 日志每天 `此密码不是你的 Microsoft 帐户的正确密码`(30 天 74 次), 但余额仍每天 +60 → 说明 DESKTOP 搜索走的是**旧 cookie**, 密码错不挡搜索, 只挡需要重新认证的那一路。
+- 修法: 让用户把密码存本机 txt → `scp` 到 50.1 → 用 `awk` 替换 `.env` 的 `ACCOUNT_1_PASSWORD=` 行(不要 sed -i) → 先比 sha256 前三段: **新密码长度/哈希 vs 文件内 vs 容器内**(实测旧值 11 位、新值 14 位, 一眼就能看出 .env 早过期) → `docker compose up -d --force-recreate`。
+- 换完密码后 `正确密码` 报错立刻归零, MOBILE `状态: LOGGED_IN / 登录成功`。**但 fido 拦截照旧**: `验证循环 1/5~5/5` 全在 `login.microsoft.com/consumers/fido/get`, 随后 `无法解析移动OAuth代码 - 本次运行将跳过应用活动` → 签到仍不跑。
+- 结论: **密码错误和 passkey 是两件事, 修一个不等于修好**。日报里要把两者分开判(脚本已按 `正确密码` / `fido|passkey` 分两档)。
+- 想自己读账号的安全设置? 行不通: 用容器 cookie fetch `account.live.com/proofs/manage` 和 `login.microsoft.com/consumers/fido/get` 都只拿到 25-30KB 的 JS 空壳(正文 “登录到您的帐户”), 没有通行密钥列表。而 `browser_exec` 明令**禁止代填密码**, 所以删通行密钥这一步**只能用户自己在浏览器做**(入口 `https://account.live.com/proofs/manage`, 找「使用密钥」)。别在服务端探测上再花时间。
+- 换完密码后想当场验证 DESKTOP 登录: 如果当天搜索已 60/60, 重建容器那轮会 `SEARCH-MANAGER ... skip (complete)` → **根本不走 DESKTOP 登录**, 看不到结果; 真正的验证要等次日 07:00 那一轮(或看次日日报)。
+
+## 实测(2026-12-10): 用本机 Chrome 探针可一次判定「账号已通行密钥化」
+
+- 探针做法(不需要密码): `browser_exec(local=true)` 打开 `https://account.live.com/proofs/manage` → 若 URL 立刻变成
+  `login.microsoft.com/<tid>/bridge/fido?...` 且标题是 **「使用通行密钥登录 / 你的设备将要求你提供面部、指纹或 PIN」**,
+  说明账号已是 **passkey 优先(或无密码账户)**,连用户自己 profile 的 cookie 都换不到可用的登录态。
+  这比在容器侧 fetch 有效得多(容器 fetch 只拿到 JS 空壳),也说明后续删通行密钥那一步**必须他本人在场完成一次面部/指纹/PIN 认证**(我拿不到,也不代填密码)。
+- 同日日志判据(12/10 07:29 那轮): MOBILE `DETECT-STATE` 全程 `bridge/fido` → `无法验证Bing会话` → LOGIN-APP `consumers/fido/get | code=missing`
+  → `跳过应用活动`;DESKTOP 则卡 `login.live.com/oauth20_authorize.srf` 但**搜索仍靠旧 cookie 拿到 60 分**。
+  所以「余额每天 +60 但签到 ❌」= 搜索 cookie 尚活 + 密码流被通行密钥挡死,两件事要分开说。
+- 与 `正确密码` 报错(12-08 那类)是独立故障: 先 grep `正确密码` 计数(0 = 密码这路已通),再看 fido 计数。
+
 ## 登录失败排查(最常踩)
 
 - **Windows PIN ≠ 账号密码**: PIN 绑设备(TPM),容器里永远无法用 PIN 登录;要真实微软网页密码,让用户浏览器 account.microsoft.com 验证/重置
@@ -130,6 +150,14 @@ services:
 - 抽奖**按月分池**(当月报名只进当月池,不跨月结转);门槛固定 **100 分 = 1 次 / 250 = 5 次 / 500 = 25 次**。**旧月份的条目会显示“已结束/关闭”,按钮同样是灰的** —— 别把“上个月那条”误判成市场问题。
 - **先自证再下结论**: 按顺序排除 ①未登录 ②余额不足 ③条目根本不在目录里 —— 这三样都正常才轮到“市场锁定”。用**容器自己的登录会话**代查(不用问用户密码) → `references/rewards-session-probe.md`。
 
+## 客户支援:请客服把 Rewards 市场迁到实际居住地(用户会问“客服在哪、帮我写封信”)
+
+- **入口**: 官方所有 Rewards 帮助页底部的「联系我们」都指向 **`https://rewards.bing.com/support`**(即短链 `go.microsoft.com/fwlink/?linkid=2238907` 解析结果,**必须登录**);备选 `https://support.microsoft.com/zh-cn/contactus` → 选 Microsoft Rewards。
+- **说话红线(这个类别最重要的一条)**: 信里**只谈“我的 Rewards 市场与实际居住地不一致,请协助更正”**;**绝不提 VPN、也不提任何自动签到/脚本/自动化**。官方《最佳做法》页把下列行为列为违规并明确后果(**积分作废、账号可能被暂停**): 用改变真实 IP 的服务、用 bot/宏/模拟器或其它自动化方式赚分、同一天在多个市场赚分、在赚分地以外的国家/地区兑换。客服追问“初始地区为什么不是中国”时,用“账号早期网络出口不在中国、我长期在中国大陆使用”这类陈述即可 —— 说不说、说多少由**用户自己**决定。
+- **现实预期**: 市场绑“初始国家/地区”,客服**大概率拒绝**(会建议在原市场兑换)。所以交付时**必须同时给 Plan B**: 列出**本国市场现在能兑什么**(含 0 分抽奖入场之类) + 把“赚分 geo 与市场保持一致”当作合规动作提出来。
+- 表单结构、灰按钮自查顺序、中英文信件模板 → `references/rewards-support-contact.md`
+- **按钮灰掉而「换另一个浏览器就能提交」** ⇒ 是浏览器扩展问题（不是网络/账号/地区），按 skill `chrome-extension-audit` 定位并加白名单
+
 ## 日志判读
 
 - `docker logs --since 24h microsoft-rewards-script | grep -aE 'DAILY-CHECK-IN|RUN-END|LOGIN'`
@@ -139,11 +167,29 @@ services:
 - 余额: RUN-END 行 `现余额=N` 最可靠(DEBUG 行 currentBalance 也可)
 - 领积分(claim bonus points)是签到外的另一笔(+63 常见),都会计入 RUN-END 现余额
 
+## 查“积分突变/去哪了”与订单明细 (地面真值排查)
+
+- **第一步 (定时间线)**: 查容器历史日志的每日结转余额定位突变日期:
+  `docker logs microsoft-rewards-script 2>&1 | grep -aE 'RUN-END.*现余额' | tail -n 40`
+  可立刻看清余额哪一天骤降(如 10,914 → 3,836),排除“脚本没记上”或“无痕扣除”。
+- **第二步 (查订单历史)**: 复用容器会话探测 `https://rewards.bing.com/redeem/orderhistory`(详见 `references/rewards-session-probe.md`)。
+  该页面返回 Next.js / RSC payload(`self.__next_f.push`),内含完整 JSON:
+  - `title`: 兑换商品(如 `Bilibili 30-Day VIP Gift Card`)
+  - `price`: 扣除积分(如 `7500`)
+  - `date`: 下单时间(UTC ISO 字符串,换算北京时间 +8h)
+  - `orderId`: 订单编号
+  - `status`: 状态(`Shipped` 已发货 / `InProgress` 处理中 / `Cancelled`)
+  - `email`: 接收卡密/凭据的邮箱
+- **第三步 (查回升原因)**: 探测 `https://rewards.bing.com/status/pointsbreakdown` 查看每月升级奖励/等级权益(如月初一次性 +1,200 分)。
+
 ## 每日日报 + 异常告警
 
-- Unraid `/root/check_msr_signin.sh` + cron `0 8 * * *`(crontab -e,别用 /etc/cron.d/ 不生效)
+- Unraid `/root/check_msr_signin.sh` + cron `0 8 * * *`(crontab -e,别用 /etc/cron.d/ 不生效) —— **2026-12-08 已实测部署到 50.1 并试跑成功(TG 返回 ok:true)**;换机/重装 NAS 后要重新部署(旧状态: 脚本、crontab、日志三样全无)
+- 现役脚本判定式: 余额取 `RUN-END.*现余额=`;签到状态分四档(✅成功 / ✅0分 / ❌密码被拒 / ❌passkey拦截 / ❌无记录);推 TG 前**接住响应体断言 `"ok":true`**,失败写 `[TG-FAIL]` + 响应体前 300 字符
 - 逻辑: 从容器日志取最近 `现余额` → 与 `/root/msr_balance.state` 上次值算日变化 → 拼 🎁 日报推 TG → 更新 state
 - 日报含: 签到状态 + 当前余额 + 📈/📉 较昨日;成功不告警,异常(无登录/签到记录)单独推 ⚠️
+- **兜底看门狗(2026-12-08 部署)**: 50.161(24/7) `/home/ianlee168/.hermes/scripts/msr_watchdog.sh` + cron `0 10 * * *`; ssh 到 50.1 grep 当天 `[TG-SENT]`, 缺失或 ssh 失败就推 TG。token 存 `~/.msr_watchdog_tg`(600, 从 50.1 青龙 config.sh 拷一份, 所以 NAS 全挂也能报)。`--test` 参数强制发一条验证通道(实测 ok:true)。
+- **补推**: 50.1 cron `30 8,9,10 * * * /root/msr_report_retry.sh` —— 当天还没 `[TG-SENT]` 才重跑主脚本, 防 429/网络抖动静默。
 - 日志落 `/root/msr_signin_check.log`
 - **"用户说没收到日报"先查三件事,别假设它已部署**:①`ls -la /root/check_msr_signin.sh`(台式机上的副本
   ≠ 已部署到 50.1);②`crontab -l | grep msr`;③`cat /root/msr_signin_check.log` 有无近期记录。
