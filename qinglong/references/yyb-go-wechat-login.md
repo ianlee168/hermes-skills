@@ -112,6 +112,8 @@ subprocess.run([sys.executable, "/tmp/aprobe/avatr_sign.py"], cwd="/tmp/aprobe")
 
 症状: 阿维塔 `getCode` 502(`RC_PARAMS_INVALID`) + 接着扫码只能走到 `confirm` 报 **409 `buffer not ready: OAuth callback did not set required cookies`**。
 
+**教训（2026-12-12 复盘，别再重犯）**: 遇到 skill 里没有的错误串（本例 `OAuth callback did not set required cookies`），**第一步是先查上游 issue，再动本地**——`gh api "search/issues?q=repo:525815266/YYB-Go-Enhanced+<错误串>"` 一分钟就知道是不是全网都炸了。本次因为先猜"本地镜像旧了→升级试试"，白让用户多扫了两次码（先新版隔离环境、再自建探针）。正确顺序: ① 报警→重扫一次（必做）② confirm 报陌串→查上游 issue/release ③ 确认是上游问题时，优先换渠道而非等修。顺便记住: 8 月的旧镜像根本没有 `product` 参数（只有 appstore 一条渠道），所以"升级 + 换渠道"两步是一体的。
+
 **判据必须自己跑探针，不要靠“换了新版还是报同样错”下结论**（本案两版都同样失败，差点误判成版本 bug）:
 1. 独立脚本(本地 python + cookiejar)走微信官方 qrconnect: `https://open.weixin.qq.com/connect/qrconnect?appid=wxd44977328b36e647&redirect_uri=<pc_yyb/pcyyb_oauth>&scope=snsapi_login,snsapi_runtime_pcsdk&state=web&fast_login=1&self_redirect=true` → 页面里 `/connect/qrcode/<uuid>` 取图
 2. `https://long.open.weixin.qq.com/connect/l/qrconnect?uuid=<uuid>&_=<ts>` → 扫完得 `wx_errcode=405` + `wx_code='<32位>'`
