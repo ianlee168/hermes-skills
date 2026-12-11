@@ -245,7 +245,7 @@ curl -s http://192.168.50.1:6700/api/run/<cron_id> \
    - **凭据结构全集**: NodeSeek 完整 Cookie 包含 `session`（32位）、`smac`（54位）、`pjwt` 与 `cf_clearance`。将 Network 请求头整段 Cookie（含 clearance）填入 `NODESEEK_COOKIE` 最抗 Cloudflare 拦截。
    - **脚本防御修补**: 在 `response.json()` 前增加 `if response.status_code == 403 or "Just a moment" in response.text:`，转为清晰提示「Cookie已失效或触发Cloudflare盾 (HTTP 403)」，避免上报未捕获异常。
    - **第二次自然到期(2026-12-05)复核 30 天整**: 11-05 03:22 抓的 cookie → 12-04 最后一次签到成功 → 12-05 起连续 403。说明寿命是 **30 天**(10-02→11-02 那次算成 31 天是取整误差)。判据只看两处: env 里 `smac` 的 ts + 日志里最后一次成功/第一次 403 的日期, 两者差 ~30 天即可定论为自然到期, 不必再折腾抓法/IP。
-   - **本机隔离探针(可复用, 不打印凭证)**: `D:/hermes-test/nodeseek_probe.py` + `D:/hermes-test/.venv_ns`(curl_cffi 0.17)。从 Windows 本机打只读端点 `GET /api/account/credit/page-1`, 分五组对照——**空 Cookie / 仅 smac / 去掉 session** 全部返回 `HTTP 500 {"message":"USER NOT FOUND",...}` (=已放行、只是未登录); **带 session** 立刻 `HTTP 403 Just a moment...` → 100% 确诊 session 失效被 CF 阻止, 不是 IP/UA/依赖问题。同一 WAN 出口下本机探针与 50.1 旁路结果一致, 不必进容器。
+   - **本机隔离探针(可复用, 不打印凭证)**: `<TEST_DIR>/nodeseek_probe.py` + `<TEST_DIR>/.venv_ns`(curl_cffi 0.17)。从 Windows 本机打只读端点 `GET /api/account/credit/page-1`, 分五组对照——**空 Cookie / 仅 smac / 去掉 session** 全部返回 `HTTP 500 {"message":"USER NOT FOUND",...}` (=已放行、只是未登录); **带 session** 立刻 `HTTP 403 Just a moment...` → 100% 确诊 session 失效被 CF 阻止, 不是 IP/UA/依赖问题。同一 WAN 出口下本机探针与 50.1 旁路结果一致, 不必进容器。
    - **本机 Chrome 副本里 NodeSeek 是未登录态(2026-12-06 实测)**: Hermes 的 local browser profile 只有 `colorscheme / sortBy / hmti_ / cf_clearance`, **没有 session/smac/pjwt** → 无法自动偷 Cookie; 真 Chrome 的 Cookies 库被独占锁(WinError 32)又读不了 → 只能请用户在已登录浏览器里重抓。抓法提示: F12 → Network → 任一 nodeseek 请求 → Request Headers 的 **Cookie 整行**复制(别在 Cookies 面板双击, `-` 会被当单词边界截断 smac 后半段)。
    - **脚本假成功已修(2026-12-06)**: 原版签到失败也走到结尾、**退出码 0**, 面板显示「完成 ✅」, 只有 TG 才知道失败。现版: ① 启动打印每个账号 `Cookie 已用 N 天, 剩余约 M 天(按 30 天寿命)`; ② 剩余 ≤5 天时在成功通知里附「⚠️ Cookie 仅剩约 N 天寿命」; ③ 有账号失败则汇总并 `sys.exit(1)` → 日志尾 `## 失败 ❌(退出码 1)`。
    - **12-06 已重抓恢复(标准取法)**: 用户在 Chrome 里 "Copy all as cURL (cmd)" 整页转储 → 直接从中抽 `-b "..."` 段(本次 28 份)即可得到完整 Cookie(`session`32/`pjwt`107/`smac`54/`fog`64/`cf_clearance` **768**,比旧版 526 长,格式随 CF 变)。先用 curl_cffi 打只读接口验到 `200 + "success":true` 再写面板,一次成。⚠️ **cmd 转义要还原**: `^"`→`"`、`^$`→`$`(cf_clearance 里有 `$`)、`^%`→`%`、`^&`→`&`;只取带 `session=` 的 `-b` 头,按最后一次出现的值为准。实测三份不同长度的 `cf_clearance`(692/742/768)都能过 → **关键只有 `session`,clearance 不关键**。
@@ -575,6 +575,7 @@ MS Rewards 签到容器等其它 cron 服务要推 telegram 时,复用青龙 con
 
 修复 = 用户手机重新扫码。**可以直接把二维码递到聊天里**,不必让用户开面板:
 - `POST /qr` body `{}` → `data.session_id` + `data.image_url` = `/qr/<sid>/image`
+- ⚠️ **2026-12-11 起 appstore(应用宝)渠道扫码已闭门**: 回调恒 403 `RC_NO_AUTH_ERR` → confirm 报 409 `OAuth callback did not set required cookies`，重扫多少次都无用(腾讯侧限制，上游 issue #197)。改用 `POST /qr {"product":"pcmgr"}` 等其它渠道，openid 会变成带前缀的 `pcmgr:xxxx` —— 详见 `references/yyb-go-wechat-login.md` 的 2026-12-11 小节
 - `GET /qr/<sid>/image` = 二维码 JPEG(约 40-50KB);`GET /qr/<sid>/poll` 查扫码状态 —— 未扫时返回 502 `context deadline exceeded`(长轮询超时),别当故障。
 - 同一 openid 重扫会**更新原账号记录**,脚本 config.json 里的 openid 不用改;扫完用户要在手机上确认。
 - 二维码有 TTL(分钟级),递给用户前现取一张新鲜的;用户说「失效了/再来」就直接再 `POST /qr` 取新码,不用排查。
@@ -621,6 +622,7 @@ MS Rewards 签到容器等其它 cron 服务要推 telegram 时,复用青龙 con
 - `references/security-audit.md` — 青龙安全审计三步法(版本/暴露/入侵痕迹) + 2.20.2 红线含义 + 重装保数据事实 + 本机基线(2026-09-01)
 - `scripts/ql_log_timeline.py` — 任务逐日失败时间线(纯 stdlib): `--match avatr` / `--dirs avatr_sign jesting_jesting` 列出每份日志的 `OK/FAIL` 与首个错误行,用来回答「任务从哪天起坏」;自动从任务命令推出日志目录名,不打印凭证
 - `scripts/yyb_watch.py` — YYB-Go 登录态巡检(服务层 health / 凭据层 getCode 502 / 绑定层 thirdLogin token 三层判据,带连续异常天数,异常推 TG、正常静默): `--json` 单行输出供其它 cron 复用、`--no-push` 只体检、`--force-push` 测通道
+- `scripts/yyb_upstream_watch.py` — YYB 上游修复巡检(盯 GitHub release + issue #197,有修复迹象才推 TG,否则静默;用于“本地怎么弄都没效、只能等上游”的局面): 青龙任务 2369 `*/30 * * * *`,`--json` / `--no-push` / `--force-push`
 - `scripts/ql_stale_status.py` — 「运行中」残留体检/复位(无需宿主机 ssh): 列出 `pid` 非空或 `status=0`(运行中)的行,`--fix` 则在容器内逐行 `/proc/<pid>` 验活、备份 DB、把"进程已不存在"的行复位成 `status=1`(该任务启用)/`2`(该任务停用)+`pid=NULL`,并打出后续必做项(硬刷页面/删临时任务)
 - `scripts/ql_env_segment.py` — env 分段写入助手(纯 stdlib,凭证不回显): `--show` 只看 pin/长度结构、`--add 'pin=..;wskey=..;'` 按 pin 增/换某账号段、`--value` 整值覆盖;写前打旧结构、写后回读复核
 - `scripts/jd_ck_probe.py` — 写进 `JD_COOKIE` **之前**预检一条 JD 凭证: 从容器内打 `me-api` 判 200/1001,顺带识别 75 位网页版 vs 83 位 `app_open` App 版形态(互加前缀必失败),全程不打印凭证本体
