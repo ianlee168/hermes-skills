@@ -20,6 +20,8 @@ Home Unraid server: **192.168.50.1**, SSH as `root` (key-based auth from the Win
 | Immich port | 2283 (not 2238 — user sometimes misremembers) |
 | Agent2API（自建容器，2026-11-11 部署） | 端口 3065（面板 `/` + OpenAI 兼容网关 `/v1`），镜像 `aimodcc/agent2api:latest`，数据 `/mnt/user/appdata/agent2api` → `/data`，健康检查 `curl http://127.0.0.1:3065/health`；已入 autostart，模板 `my-agent2api.xml` |
 
+| AnGe-Panel（自建容器，2026-12-12 v2.37→v2.52） | 端口 **3005**（`/` = 面板，Sun-Panel 增强分支的个人导航站），镜像 `ghcr.io/liandu2024/ange-panel:latest`，数据 `/mnt/user/appdata/ange-panel` → `/data`（容器内 `conf`/`database`/`uploads`/`runtime` 全是指向 `/data` 的软链，实际 26M），无常驻 env，`--restart unless-stopped`，模板 `my-AnGe-Panel.xml`（2026-12-12 补建；此前是裸 `docker run`，Docker 页里是 orphan） |
+
 ### Immich storage layout & \"recent photos missing\" pitfall (v3.x)
 
 - **The Storage Template is OFF by default on new instances (Immich ≥1.92; the feature still exists in v3.x).** With it off, originals keep their UUID names under `upload/<owner-user-UUID>/<2hex>/<2hex>/<asset-UUID>.<ext>` and are NEVER date-organized; with it on, Immich moves them to `library/<user>/<yyyy>/<mm>/<dd>/<original name>`.
@@ -204,18 +206,48 @@ df -T /mnt/cache; btrfs filesystem show /mnt/cache              # cache FS type 
 
 Pitfalls (all hit live on 50.1):
 - **`dmidecode -t slot` → `Current Usage: Available` is NOT trustworthy** — every slot, even the one holding the live NVMe, reads "Available". Its `Data Bus Width` field is also unreliable (reported x2 on a slot running x4). Always cross-check with `lspci -tv` and `/sys/block` symlinks.
-- **M.2 socket types**: `Socket 3` = standard NVMe/SATA SSD slot (Key M). `Socket 1-SD` = Key A/E — WiFi/CNVi card slot, x1; physical keying mismatch means an NVMe SSD will NOT fit. A "second M.2" reporting Socket 1-SD is not an SSD slot.
+- **M.2 socket types**: `Socket 3` = standard NVMe/SATA SSD slot (Key M). `Socket 1-SD` = Key A/E — WiFi/CNVi card slot, x1; physical keying mismatch means a 2280 NVMe SSD will NOT fit (a 2230 one will, via the bundled carrier board). ⚠️ **这条表在本机(WTR PRO 5825U)上漏报了一个 M.2 Socket 3** —— 硬件实有 2 个 2280 M-key x4 槽，DMI 只列了 1 个。判"有几个 SSD 槽"要以官方规格/拆机记录为准，DMI 表只能当参考。
 - Count NVMe endpoints with `lspci | grep -i non-volatile` — a populated second slot would enumerate a controller; no extra = no second drive.
 - **Parity is not guaranteed**: `mdNumDisks=3` with no parity device → array disks are bare (a dead disk loses everything). Check before assuming any redundancy.
 - `_snap_recover/` (197G on 50.1) = btrfs snapshot-recovery residue from 2026-05-09; stale duplicate data, safe to delete with user consent. ⚠️ 它是 **btrfs 只读子卷**(`btrfs subvolume list /mnt/cache` 可见 ID 263),直接 `rm -rf` 满屏 `Read-only file system` 失败;先 `btrfs property set -ts /mnt/cache/_snap_recover ro false` 再删(2026-08-27 实测,用户批准后清掉 197G)。
 
+## 许可证设备计数：cache/池盘**算**名额（2026-11-25 实测，反直觉）
+
+本机 `regTy="Basic"`（老 Basic key，上限 **6 个存储设备**）。`/var/local/emhttp/var.ini` 的 **`deviceCount`** 就是 Unraid 自己的计数，实测 `deviceCount="5"`，构成为：
+
+| 设备 | 用途 | 算不算 |
+|---|---|---|
+| sdc / sdd / sde | 阵列 data 盘 ×3 | ✅ |
+| **nvme0n1 (GLOWAY 1TB)** | **cache 池单盘** | ✅ **算！** |
+| sdb (USB 8T, Movie01/TV03 NTFS) | Unassigned Device，**阵列启动时已连接** | ✅ 算 |
+| sda (Cruzer Blade) | USB 引导 flash | ❌ 不算 |
+
+⚠️ **别再信"cache/pool 不计入许可"的旧说法** —— 第三方博客仍这么写，但 Unraid 官方论坛（itimpi 的回答）与实测 `deviceCount` 都证明：**所有 assigned 设备（阵列盘 + 池盘）+ 阵列启动时已连接的 UD 盘全部计数**；只有在阵列启动**之后**才接上的 UD 盘不计。超限时阵列直接起不来。
+
+**实务推论（每次给用户提"再加一块盘"前必须算这笔账）：**
+- 当前 5/6，**只剩 1 个名额**。加第二块 NVMe 做 cache raid1 → 正好 6/6 封顶，此后想加 parity 得先拔盘或升级 license。
+- **释放名额的免费办法**：把阵列启动时不需要的 UD 盘拔掉再启动阵列（本机 = sdb 那块 USB 8T，上有 Movie01 3.3T + TV03 1.9T，qbittorrent 挂它在做种；阵列尚有 11.6T 空闲可容纳）。
+- 查当前占用：`grep deviceCount /var/local/emhttp/var.ini`。
+
 ## Cache disk replacement (user wants SSD-failure protection)
 
-WTR PRO has **only ONE standard M.2 SSD slot** (J3704, occupied by the GLOWAY 1TB). When the user wants to "buy a new SSD" for protection:
+**WTR PRO 5825U 的真实 SSD 槽位（2026-11-25 外部资料核实，推翻早前 dmidecode 误判）：**
+
+| 槽 | 规格 | 说明 |
+|---|---|---|
+| M.2 M-key ×2 | 2280, PCIe 3.0 **x4** | 正经 NVMe 槽，**其中只有一个被 GLOWAY 1TB 占用，另一个空着** |
+| M.2 A+E-key ×1 | 2230, PCIe **x1** | WiFi/蓝牙槽；出厂附送转接支架可装 2230 SSD，实测读 ~887 / 写 ~754 MB/s |
+| SATA ×4 | SATA III | 用了 3 个（sdc/sdd/sde），**剩 1 个空闲** |
+| PCIe x8 (J3604) | 全长槽 | 空 |
+
+⚠️ **`dmidecode -t slot` 在这块板子上漏报**：只列 J3704 一个 Socket 3 + 两个 Socket 1-SD(x1)，据此下"只有一个 NVMe 槽"的结论是错的。AOOSTAR 官方规格与两份独立拆机记录（jasmin.sakura.ne.jp/blog/0279、c-amie.co.uk「Adding a third NVMe SSD to the WTR Pro 5825U」）都确认是 **2× M.2 2280 M-key x4 + 1× A+E**。判槽位数以官方规格/拆机为准，别只信 DMI 表。
+
+所以用户想给 cache 加冗余时，**首选直接插第二个 2280 x4 槽**，不需要 PCIe 转接卡也不需要动 SATA 口。When the user wants to "buy a new SSD" for protection:
 1. **Swap workflow** (simplest, what the user usually means): mover cache→array (Unraid UI `mover`), shut down, swap disk, format new cache, mover back; old disk becomes offline cold spare. ~1-2h.
-2. **raid1**: spare **PCIe x8 slot J3604 + M.2→PCIe adapter** (~¥20-50) → add disk to cache pool as btrfs raid1. Needs case-open confirmation that the slot area has space.
-3. Run `smartctl -a /dev/nvme0n1` on the old disk BEFORE trusting it as a cold spare.
-4. Cloud fallback: R2 via WSL `gbrain_r2:` (below).
+2. **raid1 (推荐)**: 直接插第二个 M.2 2280 x4 槽 → add disk to cache pool as btrfs raid1 / zfs mirror。容量按小盘算（1TB+1TB = 可用 ~954G，不扩容）；买盘要同容量。转换用 `btrfs balance`，可在线做，不停 VM。
+3. **A+E 槽当第三块**（x1 速度，仅适合当启动盘/校验副本，不适合组 raid1 的第二盘）。
+4. Run `smartctl -a /dev/nvme0n1` on the old disk BEFORE trusting it as a cold spare.
+5. Cloud fallback: R2 via WSL `gbrain_r2:` (below).
 
 ## VM shows "running" but is unreachable on the LAN — hung-guest diagnosis (2026-08-07)
 
@@ -540,12 +572,12 @@ Watchdog (installed 2026-08-12): `/boot/custom/scripts/go2rtc-watchdog.sh` runs 
 - **新形态:重启 go2rtc 也没用**。日志反复 `cs2: pop buffer is full` + `probe: miss: read media: ... i/o timeout`(TCP 能连上摄像头 192.168.50.66,但 P2P 媒体读不到)= **摄像头端 P2P 会话卡死**,不是凭据 401。排查顺序:
   1. `docker logs --since 6m go2rtc | grep -iE "xiaomi|401|i/o timeout|buffer"` 区分 401(凭据)vs i/o timeout(摄像头端会话)
   2. 先让用户**重启摄像头**(拔电 10 秒 / 米家 App),重置 P2P 会话
-  3. 不行就**换凭据**(最终修法,2026-08-27 实测)。⚠️ **配置里直接放明文密码(`"<小米账号>": "<小米密码>"`)不够**——小米风控触发时照样 401。真正可靠的是 **WebUI 登录流程**:浏览器开 `http://192.168.50.1:1986` → add → Xiaomi → 填手机号+密码 → login → **弹短信验证码框(captcha + send 按钮),让用户在手机上收验证码,报给助手填入**(这一步 agent 只能点 send,验证码在用户手机;小米风控正是 401 深层原因)→ 登录成功后 **go2rtc 自动生成全新 V1 令牌并写回 go2rtc.yaml**。
+  3. 不行就**换凭据**(最终修法,2026-08-27 实测)。⚠️ **配置里直接放明文密码(`"<xiaomi 手机号>": "<密码>"`)不够**——小米风控触发时照样 401。真正可靠的是 **WebUI 登录流程**:浏览器开 `http://192.168.50.1:1986` → add → Xiaomi → 填手机号+密码 → login → **弹短信验证码框(captcha + send 按钮),让用户在手机上收验证码,报给助手填入**(这一步 agent 只能点 send,验证码在用户手机;小米风控正是 401 深层原因)→ 登录成功后 **go2rtc 自动生成全新 V1 令牌并写回 go2rtc.yaml**。
 - ⚠️ **PITFALL:WebUI 保存/登录会重写 go2rtc.yaml 并清空 `streams:` 节**(实测:登录后配置文件只剩 14 行,cw300 定义丢失 → 流全断,快照冻结)。**WebUI 操作前必须 `cp go2rtc.yaml go2rtc.yaml.bak-$(date +%Y%m%d-%H%M%S)`**,操作后核对 streams 节,丢了就从备份补回:
   ```yaml
   streams:
     cw300:
-      - "xiaomi://<小米账号>:cn@192.168.50.66?did=1079924977&model=mxiang.camera.moc001&retries=60&timeout=30s"
+      - "xiaomi://<xiaomi 手机号>:cn@192.168.50.66?did=1079924977&model=mxiang.camera.moc001&retries=60&timeout=30s"
   ```
   然后 `docker restart go2rtc`。注意 URL 里的 `&` 在 sed append 文本里无需转义,在替换串里要写成 `\&`。
 - **验证要过硬(2026-08-27 教训,用户原话"修好的p啊")**:快照字节数相同 ≠ 恢复(冻结帧可能返回完全相同字节,51KB 两次一致是假象)。**唯一硬证据 = `curl -s http://127.0.0.1:1986/api/streams`**,producer 显示 `remote_addr: 192.168.50.66:<port>` + `bytes`/`packets` 持续增长 + 最近 2 分钟 401 计数为 0,才宣布恢复。
@@ -883,6 +915,38 @@ ssh root@192.168.50.1 'grep -rl "<报错原文里的几个词>" /usr/local/emhtt
 - **判据/坑**: ① 端口每次不同(实测 34551、37561),必须从 `docker logs` 的“回调已监听 127.0.0.1:<port>”那行取; ② OAuth code 一次性且约 10 分钟内有效——用户贴过来就立即重放,别排队; ③ 监听只在发起登录后存活一段时间,超时后要重新在面板发起登录; ④ 这类 URL 含一次性授权码,属凭证,别往公开渠道贴。
 - **不走 loopback 的 provider 在 Docker 下直接可用**: 如 WorkBuddy 国内版(轮询型网页登录)实测一次成功,无需任何手工步骤。
 - 日志里刷 `[Update] Clash 出口不可用…(未找到 Clash Verge 配置)，仅用直连` 是它找本机 Clash 配置失败后的直连回退,实测约 12 行/分、日志 28K,无害;json 日志已按 50m×1 轮转。
+
+### AnGe-Panel 升级（Docker 形态：保 `/data` 即无损）
+
+官方口径（release note 每版都重述）：Docker 用户**拉最新镜像、保留 `/data`** 即无损升级；只有 Linux/OpenWrt 装法才有一键原地热升级。
+
+```bash
+# 1) 先判有没有新版（两步都要）
+curl -s https://api.github.com/repos/liandu2024/AnGe-Panel/releases/latest | grep '"tag_name"'
+TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:liandu2024/ange-panel:pull" | sed -nE 's/.*"token":"([^"]+)".*/\1/p')
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.oci.image.index.v1+json' -D- \
+  https://ghcr.io/v2/liandu2024/ange-panel/manifests/latest -o /dev/null | grep -i docker-content-digest
+docker image inspect ghcr.io/liandu2024/ange-panel:latest --format '{{index .RepoDigests 0}}'   # 与上面不等 = 有新镜像
+# 2) 后台拉（几秒~1 分钟；日志每层 pull complete 才打一行）
+nohup docker pull ghcr.io/liandu2024/ange-panel:latest > /tmp/ange-pull.log 2>&1 &
+# 3) 停 → 备份 → 旧容器改名留回滚 → 用同参数重建
+docker stop ange-panel
+tar -czf /mnt/user/appdata/ange-panel-backups/ange-panel-data-<旧版本>-$(date +%Y%m%d-%H%M).tar.gz -C /mnt/user/appdata ange-panel
+docker rename ange-panel ange-panel-prev-$(date +%Y%m%d)
+docker run -d --name ange-panel --restart unless-stopped -p 3005:3005 -v /mnt/user/appdata/ange-panel:/data ghcr.io/liandu2024/ange-panel:latest
+```
+
+验收（四条都要，别只看 `docker ps`）：
+- `docker logs ange-panel | head` 的 ASCII banner 打 **`Version: 2.52`** —— 版本号就在启动日志里，比翻 UI 快；
+- `curl -o /dev/null -w '%{http_code}' http://127.0.0.1:3005/` = 200，且首页里 `/assets/index-<hash>.js` 的 hash 变了 = 前端真的换了；
+- `curl -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:3005/api/login` 返回 `{"code":-1,"msg":"[ Username为必填字段 …"}` = 后端路由与参数校验活着（她的 API 前缀只有 `/api/login`、`/api/logout` 是明写的，别去猜 `/api/version`，全 404）；
+- `docker restart ange-panel` 一次，banner 仍是新版本 + `/data/database/database.db*` 的 mtime 前进 = 软链与持久化都正常。
+
+坑：
+- **GHCR 匿名 `curl .../manifests/latest` 返回 401 是正常的**，要先取 token；否则会误判「镜像仓库不通」。
+- 镜像**不写** `org.opencontainers.image.version` 标签，`docker image inspect` 里该字段为空 —— 别据此判「拉错镜像」，用 `.Created` + `.RepoDigests` 为准。
+- 数据目录只挂 `/data` 一个 bind，容器内其它路径都是软链，重建容器不需要额外挂载；`dataDir=/app` 那行日志是软链后的视角，不是数据落在容器层。
+- 旧容器与旧镜像（dangling）先留着当回滚面，清理要单独问；`/var/lib/docker/unraid-autostart` 只加新名字 `ange-panel`（旧名带 -prev 别加，否则开机抢 3005 端口）。
 
 ## References
 
