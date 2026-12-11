@@ -108,4 +108,29 @@ subprocess.run([sys.executable, "/tmp/aprobe/avatr_sign.py"], cwd="/tmp/aprobe")
 - 要**原始响应**就把脚本当模块 import(`importlib.util.spec_from_file_location`),复用它的 `gen_sign()`/`HOST` 常量自己打一次 `thirdLogin`,打印字段**结构**(`{k: "<str len N>"}`),绝不把 loginToken 本体打出来。
 
 
+## 2026-12-11 腾讯收紧应用宝 OAuth → appstore 渠道全废，改 pcmgr 渠道（实测闭环）
+
+症状: 阿维塔 `getCode` 502(`RC_PARAMS_INVALID`) + 接着扫码只能走到 `confirm` 报 **409 `buffer not ready: OAuth callback did not set required cookies`**。
+
+**判据必须自己跑探针，不要靠“换了新版还是报同样错”下结论**（本案两版都同样失败，差点误判成版本 bug）:
+1. 独立脚本(本地 python + cookiejar)走微信官方 qrconnect: `https://open.weixin.qq.com/connect/qrconnect?appid=wxd44977328b36e647&redirect_uri=<pc_yyb/pcyyb_oauth>&scope=snsapi_login,snsapi_runtime_pcsdk&state=web&fast_login=1&self_redirect=true` → 页面里 `/connect/qrcode/<uuid>` 取图
+2. `https://long.open.weixin.qq.com/connect/l/qrconnect?uuid=<uuid>&_=<ts>` → 扫完得 `wx_errcode=405` + `wx_code='<32位>'`
+3. 用该 code 直接 GET `https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX&code=<code>&state=web` → 实测 **403 `{"code":-107,"msg":"RC_NO_AUTH_ERR"}` 且 Set-Cookie 为空**（无 openid/accesstoken）→ YYB 必然报 409。伪 code 也是同一个 -107，说明腾讯把整条应用宝网页 OAuth 关了，与账号、版本、代理、网络都无关。
+4. 上游已确认: GitHub `525815266/YYB-Go-Enhanced#197`（2026-12-11 17:06~17:35 改的限制，多人复现，当天无修法）。
+
+**绕行 = 换扫码渠道（已生效）**: v0.3.x 支持 5 条渠道 `appstore / pcmgr / gameassist / qqbrowser / ldplayer`。
+- `POST /qr` body `{"product":"pcmgr"}` → 腾讯电脑管家渠道(回调 `security.guanjia.qq.com/login`)，**同一个微信**扫 → `confirm` 返回 code=0、`status=alive`
+- ⚠️ 新 openid **带渠道前缀**: `pcmgr:625095277`（不再是 32 位 ow… 串）
+- 改两处配置即可，脚本本身不用动: `scripts/config.json` 的 `openid`、`scripts/jesting/config.json` 的 `servers:["192.168.50.1:8000/pcmgr:625095277"]`
+- 验证: 单跑 `avatr_sign.py`(`✅ 阿维塔签到成功 … 连签 N 天`)、`jesting.py`(`📊 成功: 1/1`)、`yyb_watch.py --no-push`(`✅ YYB-Go 与微信绑定态正常`)
+
+**升级到新版(2026-12-12 实操, 可回滚)**:
+1. `docker tag <旧镜像> local/yyb-go:rollback-<date>`；`mv data data.pre-v<ver>-<date>` 备份
+2. `git reset --hard origin/main`（compose.yaml 已改成拉 `ghcr.io/525815266/yyb-go-enhanced:latest`）
+3. `.env` 把 `YYB_KEEPALIVE_INTERVAL=2m`、`YYB_KEEPALIVE_AHEAD=4m`（新版默认，对齐应用宝客户端）
+4. `docker compose up -d` → `/health` 200 → 登录 → `GET /accounts`
+5. ⚠️ **先在隔离容器(另开端口 + 独立 data 目录)验证新版，再切线上**；切换时**必须先删掉测试容器**，否则 `mv test-data data` 后两个容器挂到同一个 sqlite 上。
+
+**上游巡检**: 青龙任务「YYB上游修复巡检」`*/30 * * * *`，脚本 `yyb_upstream_watch.py`（盯 release tag + issue #197 状态/维护者评论，出现修复迹象才推 TG，否则静默；`--force-push` 测通道、`--json` 供复用）。应用宝渠道修好后可以考虑切回官方 appstore 渠道。
+
 **不要为这类到期挂监测**(2026-10-03 用户明确否决): 阿维塔 App 自己会提醒用户去签到, 用户从 app 知道后就来找 agent 重扫。agent 收到"阿维塔/捷停车挂了"的消息时, 直接按上面 1-8 步走(取二维码 MEDIA 发用户扫 → poll → **confirm** → 单跑验证), 全程不需用户登 YYB 后台或提供密码。
