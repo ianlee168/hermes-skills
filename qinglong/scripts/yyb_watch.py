@@ -123,6 +123,7 @@ def gen_sign(method, body_obj):
 
 def main():
     problems, details, accounts = [], [], []
+    cred_state = {}
     avatr = load_json(AVATR_CFG, {}) or {}
     jesting = load_json(JESTING_CFG, {}) or {}
 
@@ -167,6 +168,7 @@ def main():
                     status_map[a.get("openid")] = a.get("status")
                     fresh_map[a.get("openid")] = {
                         "expires_in": a.get("credential_expires_in"),
+                        "expires_at": a.get("credential_expires_at"),
                         "refresh_obs": a.get("refresh_token_observed_at"),
                         "product": a.get("scan_product"),
                     }
@@ -184,16 +186,25 @@ def main():
             if st is not None and st != "alive":
                 problems.append("账号 %s 状态=%s（需重新扫码）" % (tag, st))
 
-            # 2b. 保活层：OAuth 凭据剩余寿命过短 = keepalive 没在续期，掉线前兆
+            # 2b. 保活层：appstore 凭据每 ~2h 由 keepalive 续期 → 看 expires_at 的实际剩余，不看
+            #     credential_expires_in（那是静态窗口值，永远 7200，拿它判死活永不触发）
             fr = fresh_map.get(oid) or {}
-            exp_in = fr.get("expires_in")
-            min_exp = int(os.getenv("YYB_MIN_EXPIRE", "1800"))
-            if isinstance(exp_in, (int, float)) and exp_in < min_exp:
-                problems.append("账号 %s 凭据仅剩 %d 秒（阈值 %d）→ keepalive 未续期，很快会掉线"
-                                % (tag, int(exp_in), min_exp))
-            if fr:
-                out("cred %s: product=%s expires_in=%s refresh_obs=%s"
-                    % (tag, fr.get("product"), exp_in, fr.get("refresh_obs")))
+            exp_at = fr.get("expires_at")
+            min_left = int(os.getenv("YYB_MIN_LEFT", "600"))
+            stall_h = float(os.getenv("YYB_STALL_HOURS", "3"))
+            prev_cred = (load_json(STATE, {}) or {}).get("cred") or {}
+            if isinstance(exp_at, (int, float)) and exp_at:
+                left = int(exp_at - time.time())
+                out("cred %s: product=%s 剩余=%ds" % (tag, fr.get("product"), left))
+                p = prev_cred.get(oid) or {}
+                same = p.get("expires_at") == int(exp_at)
+                seen = time.time() if not same else float(p.get("seen") or time.time())
+                if left < min_left:
+                    problems.append("账号 %s 凭据仅剩 %d 秒 → keepalive 未续期，即将掉线" % (tag, left))
+                elif same and (time.time() - seen) > stall_h * 3600:
+                    problems.append("账号 %s 凭据 %d 小时没推进 expires_at → keepalive 疑似停滞"
+                                    % (tag, int((time.time() - seen) // 3600)))
+                cred_state[oid] = {"expires_at": int(exp_at), "seen": int(seen)}
 
             # 逐号 getCode：非 alive 的号必然 502，先记下
             code = None
@@ -238,6 +249,14 @@ def main():
 
     ok = not problems
     streak = bump_streak(not ok)
+    if cred_state:
+        st2 = load_json(STATE, {}) or {}
+        st2["cred"] = cred_state
+        try:
+            with open(STATE, "w", encoding="utf-8") as f:
+                json.dump(st2, f)
+        except Exception:
+            pass
     stamp = time.strftime("%Y-%m-%d %H:%M")
     if ok:
         msg = "✅ YYB-Go 与微信绑定态正常（%s）— 阿维塔/捷停车可正常签到" % stamp
