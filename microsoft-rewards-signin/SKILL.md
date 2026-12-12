@@ -98,6 +98,41 @@ services:
   所以「余额每天 +60 但签到 ❌」= 搜索 cookie 尚活 + 密码流被通行密钥挡死,两件事要分开说。
 - 与 `正确密码` 报错(12-08 那类)是独立故障: 先 grep `正确密码` 计数(0 = 密码这路已通),再看 fido 计数。
 
+## 已闭环修复(2026-12-12): 真阻点是「2FA 开且无可自动化第二因素」, 通行器是挡在 fido 页但那把钥匙
+
+**完整可用路径(全程助手可做, 只需用户一次生物认证)**:
+
+1. 探针先摸清现状: 本机 Chrome(`browser_exec(local=true)`) 开 `https://account.live.com/proofs/manage`。若直接跳
+   `login.microsoft.com/<tid>/bridge/fido`(「使用通行密钥登录…正在验证」), **让用户用 Windows Hello 点一下**即可过关
+   并落到安全页; 不必让用户自己翻菜单。过关后**页面本身不再跳 fido**, 后续全部可在同一会话里操作。
+2. 读真实状态(页面上就是答案):
+   - 「输入密码 上次更改时间 …」→ 密码存在
+   - 「无密码帐户 开/关」→ 本例是**关**(说明不是无密码化)
+   - 「双重验证 开」→ **这才是没被注意到的真阻点**: 容器不做交互批准, 也没有 TOTP 密钥时永远过不去第二次验证
+   - 「使用密钥 → 密钥名称 Google Password Manager」→ 那个 passkey 会把登录页推到 fido
+3. **先加 TOTP, 再删 passkey**（顺序很重要, 否则中途只有弱保护）:
+   - 「添加另一种登录帐户的方式」→「使用应用」→ 「设置其他 Authenticator 应用」
+   - 点「我无法扫描条形码」→ 页面上直接给出 **`密钥: xxxx xxxx xxxx xxxx`**(16 位 base32) + 隐藏字段 `ProofId`
+   - 用密钥自己算 6 位码(hmac-sha1/30s/base32)填 `#iTOTPField`, 点 `#otherAuthenticatorSetupAction`
+   - 成功判据: 方式列表出现 **「输入验证器应用中的验证码」**; 用户手机什么都不用扫
+4. 删 passkey: `使用密钥` 展开后行内题「删除」→ 弹窗「删除密钥?」的**主按钮是 `#iBtn_action`**(页面还有两个同名
+   `BUTTON#Remove` 是行内链接, **误点会删到密码那一行**) → 成功会出现「已删除密钥」。
+5. 配进容器: `.env` 里加 `ACCOUNT_1_TOTP_SECRET=<16位base32>`(无空格), 先 `cp -n .env .env.bak-<ts>`, 再
+   `cd /mnt/user/appdata/microsoft-rewards/app && docker compose up -d --force-recreate`; 
+   `docker inspect … | grep TOTP` 复核真的进了环境。
+6. **验证行(实测 2 分钟内出结果)**: `MOBILE [LOGIN] 需要TOTP双因素认证` → `LOGIN-TOTP 已填写TOTP输入` →
+   `TOTP身份验证成功完成` → `LOGIN-APP 移动访问令牌已接收` → `DAILY-CHECK-IN 每日签到完成 | pointsGained=5`。
+   （登录后仍会印一行 `PASSKEY_ERROR` 与「无法跳过Passkey提示」——那是微软的**注册建议**弹窗, 不影响, 随之登录照样完成。）
+
+**安全取舍的读法(用户会问「删通行密钥是不是更容易被黑」)**: 通行密钥只是众多登录方式之一; 账号保护等级由
+「密码强度 + 双重验证」决定。本例删完仍保留密码 + 邮件码 + 短信码 + Authenticator 批准 + TOTP, 双重验证仍开 —— 
+**安全没降反升**(TOTP 比短信/邮件码抗拦), 而**关掉双重验证才是真降一层**。 反过来: 只要那把 passkey 还挂着,
+微软登录页就一直把容器推到 `bridge/fido`, 而脚本 `DETECT-STATE` 不识别该 URL(日志「未知状态，等待中」), 签到永远跑不了。
+
+**手动算 TOTP(容器里没 python, 但助手本机有)**: `base64.b32decode(secret)` + `hmac.new(key, struct.pack('>Q',
+ int(time.time()//30)), sha1)` → 动态截断取 6 位。容器侧已内置 `dist/browser/auth/methods/Totp2FALogin.js`(otpauth),
+环境变量名就是 `ACCOUNT_<N>_TOTP_SECRET`(映射见 `dist/util/Load.js`, 无 ConfigEnvOverrides 项)。
+
 ## 登录失败排查(最常踩)
 
 - **Windows PIN ≠ 账号密码**: PIN 绑设备(TPM),容器里永远无法用 PIN 登录;要真实微软网页密码,让用户浏览器 account.microsoft.com 验证/重置
