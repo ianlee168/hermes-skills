@@ -943,6 +943,9 @@ docker run -d --name ange-panel --restart unless-stopped -p 3005:3005 -v /mnt/us
 - `docker restart ange-panel` 一次，banner 仍是新版本 + `/data/database/database.db*` 的 mtime 前进 = 软链与持久化都正常。
 
 坑：
+- **「系统设置 / 关于 → 检查新版本」在 Docker 形态下只会“检查”，不会升级**：前端文案就是 `dockerUpdateHint: 当前环境不支持在线自动更新，请前往发布页或使用容器镜像升级`（英文版 `In-place auto-update is only supported on native Linux / OpenWrt deployments.`）。一键热升级只存在于 Linux 原生二进制 / OpenWrt 装法（换掉自己的可执行文件再重启）；Docker 里二进制在只读镜像层、版本由镜像 tag 决定，升级必须换镜像。用户问“为什么我没有一键升级”先答这条。
+- **Docker 侧的一键方案 = User Scripts 脚本 `ange-panel update`**（本地源 `D:\hermes-test\bin\ange-panel-update.sh`，部署到 `/boot/config/plugins/user.scripts/scripts/ange-panel update/script`）：先比 `docker-content-digest`（一致就 `已是最新镜像` 直接 exit 0）→ `docker pull` 三连重试 → tar 备份到 `/mnt/user/appdata/ange-panel-backups` → 旧容器改名 `prev-<ts>` 留回滚面 → `docker run` 重建（同参：`-p 3005:3005 -v /mnt/user/appdata/ange-panel:/data --restart unless-stopped`）→ 60s 内 HTTP 200 验收 → 失败则删新容器、旧容器改名回来、启动并再验一次；`--force` 跳过 digest 比对强制重建（演练用）。三条路径都已实测（no-op / 正常 2.52→2.53 / 用 `PATH` 里 `docker run` 返回 1 的桩注入故障 → 回滚后 HTTP 200、数据未动）。
+- **不要只看 GitHub releases 判有没有新版**：实测 2026-12-12 一天内连发 v2.52/v2.53，本地标签仍写着旧版也照样能拉到新的;唯一可信的是“远端 manifest digest vs 本地镜像 `RepoDigests`”，且 GHCR 要先取 token（头 `docker-content-digest` 才是权威，body 哈希不可直接比）。
 - **GHCR 匿名 `curl .../manifests/latest` 返回 401 是正常的**，要先取 token；否则会误判「镜像仓库不通」。
 - 镜像**不写** `org.opencontainers.image.version` 标签，`docker image inspect` 里该字段为空 —— 别据此判「拉错镜像」，用 `.Created` + `.RepoDigests` 为准。
 - 数据目录只挂 `/data` 一个 bind，容器内其它路径都是软链，重建容器不需要额外挂载；`dataDir=/app` 那行日志是软链后的视角，不是数据落在容器层。
