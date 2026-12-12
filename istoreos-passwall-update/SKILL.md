@@ -95,6 +95,25 @@ hold∩可更新 = 10 个,实升 **50**,唯一 Collected error 仍是 `/etc/conf
   (过滤 `Multiple`、luci 家族绕过 hold、升完 `rpcd`+`uhttpd` restart)在**无人值守**下已验证有效。
 - 手动升级前先 `date` + `opkg list-installed | grep luci-base`:看到版本比上次记的高一档,就是周脚本跑过了,不是异常。
 
+第七轮实测(26.301 → 26.342,2026-12-12):100 行 - 4 `Multiple` = 96 真包,hold∩可更新 **10 个**(仍是
+openssl 家族 5 + mbedtls + base-files + ddns-scripts 家族 4)→ 实升 **86**,`RC=0`,`grep -c "^Upgrading"`=86,
+`opkg list-upgradable` 剩余正好就是那 10 个 held 包(证明没漏)。
+- **luci 家族这一轮全部同版可升**(luci-base/luci-mod-network/luci-mod-system/luci-compat/luci-app-firewall/
+  luci-app-upnp/luci-app-package-manager + 全部 luci-i18n-*-zh-cn 共 52 个一起从 26.301 → **26.342.72844~3e7785d**),
+  所以不存在"前后端错位"风险;升完 `ubus -v list luci | grep -c getMountPoints`=1、调用返回真实挂载表。
+- 本轮增量比之前大(86 vs 50):起点 26.301 是周脚本 12-07 自己升的,中间隔了 5 天 + luci 大跳。
+- 升前备份 `/root/backup-<时间戳>/`:`etc-config.tgz`(364KB 级)+ `luci-www.tgz`(**44MB**,含 www/luci-static
+  /usr/lib/lua/luci /usr/libexec/rpcd /usr/share/rpcd /usr/share/luci)+ `pkgs-before.txt`+`uci-before.txt`;
+  备份后 overlay 仍剩 980M,够用。
+- 升级用 `nohup sh -c 'opkg upgrade $(cat /tmp/to-upgrade.txt) > /tmp/opkg-upgrade.log 2>&1' &` 后台跑,
+  86 包约 **90 秒**完成(RC=0 追加到日志末行)。
+- 全程唯一 `Collected errors` 仍是 `resolve_conffiles: /etc/config/luci → /etc/config/luci-opkg`(正常)。
+- 验证:`luci.js=200`、`luci.js`/`google=200`/`baidu=200`、passwall 三进程(xray/sing-box/chinadns-ng)在跑、
+  `/tmp/lock/passwall_ready.lock` 存在、init 里 `system.mark` 计数 0、所有 luci 文件 `! -perm -044` 为空;
+  公网面板 URL 直返 **403** 是 iStoreOS 登录门,正常。
+- 同轮顺带核对 PassWall:本机 26.12.1-r1 **已是最新**(upstream latest tag 同为 `26.12.1-1`),不受 opkg
+  影响(opkg feed 里没有 luci-app-passwall),所以"都更新一下"= 只升 opkg 包,PassWall 无需动手。
+
 ## SSH 会话会断两次(26.9.9→26.9.16 实测 2026-09-18)
 
 升级全程 SSH 会断线(exit 255)两次,这是正常现象不是失败:
@@ -311,7 +330,7 @@ asyncio.run(main())
 ## Windows 侧 SSH 免密/密码技巧
 
 - 密码登录无 sshpass 时:写 `askpass.sh`(`#!/bin/sh\necho '密码'`),然后
-  `SSH_ASKPASS=/c/Users/<user>/askpass.sh SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh -p PORT root@HOST 'cmd'`
+  `SSH_ASKPASS=/c/Users/ianle/askpass.sh SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh -p PORT root@HOST 'cmd'`
 - 公钥免密:本机 `~/.ssh/id_ed25519` 公钥追加到路由器 `/etc/dropbear/authorized_keys`
   (dropbear 无 AuthorizedKeysFile 配置时默认回退 `$HOME/.ssh/authorized_keys`;
   OpenWrt LuCI 管理权页面写入的就是这个文件;别在 `/root/.ssh/` 里找,host key 在 /etc/dropbear/)
@@ -329,7 +348,7 @@ asyncio.run(main())
 - 排查:改 sshd_config `LogLevel VERBOSE` + 重启,事件查看器 OpenSSH/Operational 给确切原因
   ("Failed publickey ... " / "no hostkeys")
 - 防火墙只放行局域网:`New-NetFirewallRule -RemoteAddress 192.168.50.0/24`
-- 50.161 访问 50.110 的钥匙:<user-email> 那把公钥已写入(2026-08-12)
+- 50.161(161姐/东宫姐姐)访问 50.110 的钥匙:ianle168@gmail.com 那把公钥已写入(2026-08-12)
 
 ## Open-Box 透明代理安装坑(2026-09-08 实测)
 
