@@ -86,6 +86,10 @@ token 换到了但账号 0 成功、中间零输出 → 脚本某步 return 了�
 
 青龙任务 **2368「YYB-Go登录态巡检」**: `task yyb_watch.py`,排期 `10 10,21 * * *`。三层判据(服务层 health / 凭据层 getCode 502 / 绑定层 thirdLogin token) + 连续异常天数,正常静默、异常推 TG。本节 1-8 步就是它报警后的手动作业流程;巡检脚本源码同仓 `qinglong/scripts/yyb_watch.py`。
 
+**第四层:保活层(2026-12-12 加)**: 对每个配置里的 openid 读 `/accounts` 的 `credential_expires_in`,低于 `YYB_MIN_EXPIRE`(默认 1800 秒)即报「keepalive 未续期,很快会掉线」—— appstore 账号正常是 7200s 窗口由 2 分钟 keepalive 续着,**掉线前两天就能看到这个数字塌**。前提: 必须存在 `/ql/data/scripts/.yyb_admin.json`(`{"username":..,"password":..}`,从 gbrain `credentials/yyb-go-avatr` 取,`chmod 600`),没有这个文件脚本会跳过整个账号层(“跳过账号状态核对”),等于第 2/2b/3 层全不工作——**这是一个容易静默失效的坑**,刚配好要跑一次看输出里有没有 `cred PLDeVs: product=... expires_in=...` 这行。验证报警路: `docker exec -e YYB_MIN_EXPIRE=99999 ... yyb_watch.py --no-push` 应打出 `PROBLEM: 账号 XX 凭据仅剩 7200 秒`(用 `--no-push` 别真推 TG)。
+
+**“怎么现在失效有点频繁”类问题的回答框架(2026-12-12 实测)**: 先拉 8 天任务日志时间线(avatr `签到成功/连签N天`、jesting `成功: x/1`),再对上游 release 日期。事实形态: 阿维塔 12-05~12-11 全成功(连签 25→31 天),只有 12-12 00:28 报 502 —— **不是寿命变短,是 12-11 腾讯改协议**;而 11-11 扫的码 → 12-11 正好 30 天自然到期,两件事撞在一起才显得频繁。真实节奏: 凭证寿命约 30 天(微信 OAuth 硬期限,躲不掉) + 腾讯不定期改校验(只能等上游修 + 升级)。能控的只有“发现晚”这一环 → 靠第四层巡检把发现提前到当天。
+
 ### 二维码状态码语义 +「扫错微信」的判据(2026-11-11 实测)
 
 - `GET /qr/<sid>/poll` 的 `data.status` 只有三档:`pending`(未扫)→ `authorized`(已扫确认,**必须再 confirm**,否则账号永远不更新)→ `expired`(errcode 402,码超时作废)。**二维码 TTL 是分钟级**:用户没在两三分钟内扫就报废。用户回一句「失效了/再来」时不要再排查原因,直接 `POST /qr` 现取一张新的再发;连发几次都正常。
@@ -134,5 +138,15 @@ subprocess.run([sys.executable, "/tmp/aprobe/avatr_sign.py"], cwd="/tmp/aprobe")
 5. ⚠️ **先在隔离容器(另开端口 + 独立 data 目录)验证新版，再切线上**；切换时**必须先删掉测试容器**，否则 `mv test-data data` 后两个容器挂到同一个 sqlite 上。
 
 **上游巡检**: 青龙任务「YYB上游修复巡检」`*/30 * * * *`，脚本 `yyb_upstream_watch.py`（盯 release tag + issue #197 状态/维护者评论，出现修复迹象才推 TG，否则静默；`--force-push` 测通道、`--json` 供复用）。应用宝渠道修好后可以考虑切回官方 appstore 渠道。
+
+**上游已修(#198/#197) → v0.3.21 升级实操(2026-12-12, 已验证 pcmgr 路子不受影响)**:
+
+- 镜像自带 rollback 标记的写法: `docker tag ghcr.io/525815266/yyb-go-enhanced:latest local/yyb-go:rollback-v0320-<date>` + `cp -a data data.bak-v0320-<date>`(data 仅 1MB, 直接拷最省事)
+- **compose.yaml 同时有 build 和 image 段** → 直接 `docker compose up -d` 会用本地**旧源码**重建; 正确顺序: `git fetch --depth=1 + git reset --hard origin/main`(VERSION 变 0.3.21)→ `docker pull ghcr.io/525815266/yyb-go-enhanced:0.3.21` → `.env` 加 `YYB_IMAGE=ghcr.io/525815266/yyb-go-enhanced:0.3.21`(**pin 版本号, 不跟 latest** 免得哪天被静默升级)→ `docker compose up -d --force-recreate yyb-go` → 用 `docker inspect yyb-go --format '{{.Image}}'` 与 `docker image inspect <tag> --format '{{.Id}} {{.Created}}'` 对表(新旧 digest 必不同)
+- **升级完别急着让用户重扫**: 先查 `GET /accounts` → 老 pcmgr 账号仍是 `alive` 且 `credential_expires_in` ~2548800s(29.5 天); 再 `POST /wxapp/getCode` 拿 32 位 code 成功 → 说明**凭据层本来就没坏**, 重扫是“切回官方 appstore 渠道”的可选项, 不是修复必需
+- 端到端验证顺序: `getCode` → `docker exec -w /ql/data/scripts qinglong python3 avatr_sign.py`(期望 `✅ 阿维塔签到成功 / ③ 今天已签到过`)→ `python3 jesting.py`(期望 `📊 成功: 1/1`; **看这两行别看 `## 完成 ✅`**)→ `yyb_watch.py --no-push`(期望 `thirdLogin: code=0 token_len=169 bind=1` + `✅ 正常`)
+- 判断“要不要重扫”只看三处, 别凭上游说“修好了”就让用户白扫: ① `/accounts` status/`rescan_recommended` ② `getCode` 是否 502 ③ `thirdLogin` 的 `loginToken` 是否非空
+
+**v0.3.21 的 appstore 修复已验证生效(2026-12-12)**: 用主力微信扫 v0.3.21 生成的 appstore 码 → `poll` 直接 `authorized/errcode 405`(不再 403/409)→ `confirm` 返回 `code=0`、新账号 `status:alive`、**openid 回到官方 32 位形式**(`owNAX6gO…`),不再带 `pcmgr:` 前缀。切回官方渠道只需改两份 config 的 openid + 单跑两个脚本: `sed -i "s/pcmgr:<uin>/<新openid>/g" config.json jesting/config.json`(先 `cp` 到 `.bak-<ts>`),改完 `getCode` 200 且阿维塔 `✅ 签到成功`、捷停车 `📊 成功: 1/1`、`yyb_watch --no-push` 报 `bind=1` 即闭环。老 pcmgr 账号可留着当备用(脚本只按 config 里的 openid 取码)。⚠️ appstore 账号创建时 `credential_expires_in` 只有 **7200s**(OAuth refresh token 窗口),靠 `YYB_KEEPALIVE_INTERVAL=2m` 维持,别拿这个数字当成“两天又掉了”。
 
 **不要为这类到期挂监测**(2026-10-03 用户明确否决): 阿维塔 App 自己会提醒用户去签到, 用户从 app 知道后就来找 agent 重扫。agent 收到"阿维塔/捷停车挂了"的消息时, 直接按上面 1-8 步走(取二维码 MEDIA 发用户扫 → poll → **confirm** → 单跑验证), 全程不需用户登 YYB 后台或提供密码。
