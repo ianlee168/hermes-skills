@@ -2,7 +2,7 @@
 name: hermes-local-core-patches
 description: Use when Hermes core patches vanish after an update.
 version: 1.1.0
-author: 50.110 bot
+author: 110妹
 license: MIT
 metadata:
   hermes:
@@ -59,6 +59,36 @@ checkout（两台机器都要打，别只修一台）：
      job 建不起来。**代价**：围栏里的真载荷也绕过 strict tripwire；含 skill 的 job 本就走 loose 扫描
      （`_scan_cron_skill_assembled`），实际风险很小。用户说撤就撤这一条。
 
+3. `publish_staging` / plugin-half 同步（Windows 建 profile 发布失败，见下节「补丁 3」）
+
+## 补丁 3：Windows 上建 profile 发布失败（WinError 5 拒绝访问）
+
+现象：桌面端「新建 bot」或 `hermes profile create` 报
+`[WinError 5] 拒绝访问。: '...profiles\.<name>.staging-<pid>' -> '...profiles\<name>'`，profile 没建出来
+（staging 被 `rmtree(ignore_errors=True)` 削掉一半，`profiles/.deleted/<name>` 留 `incomplete` 标记，
+`profile list` 与 `hermes gateway ensure` 从此每次报「Deletion of profile ... did not finish」）。
+
+原因：Windows 目录改名要求整棵树**没有任何被持有的句柄**。发布发生在整棵克隆刚写完的同一秒内，
+这一秒里有三种东西会捏住 staging 里的文件：Defender 实时扫描、桌面端 plugin-half 同步
+（`reconcile_desktop_halves` 把 `profiles/` 下**所有**目录、包括 `.xxx.staging-*` 都当 profile home 去读）、
+索引器。实测：开放式持着 staging 里一个文件，目录 rename 立刻 WinError 5。
+
+改动（3 个文件）：
+
+1. `hermes_cli/profiles_initialization.py::publish_staging` —— Windows 下 WinError 5 重试 40×250ms（约 10s）；
+   目标目录已存在仍按「already exists」报，锁超过预算照旧抛，不挂死。
+2. `hermes_cli/desktop_plugin_halves.py::reconcile_desktop_halves_report` —— 只把非 `.` 开头的目录当 home。
+3. `apps/desktop/electron/desktop-plugins-root.ts`（`localHomes`、`migrateProfileScoped`）同样过滤点目录；
+   **Electron 侧要重新构建才生效**，改源码不影响当下运行的 app。
+
+验：`python <skill>/scripts/probe_profile_create_win_lock.py <HERMES_HOME>` → 5 项全 PASS
+（1.5s 锁能被等过去、30s 锁 10s 内放弃、点 staging home 不被读、真 profile home 照读）。
+
+补丁快照：`$HERMES_HOME/patches/local-profile-create-win-lock-20261212.patch`。
+
+生效范围：改的是核心模块，**跑着的 gateway / 桌面端进程里还是旧字节码** —— 桌面端下次建 profile 仍走旧逻辑，
+直到 gateway 或桌面端重启（重启会切断当时那一轮对话，见下文）。`hermes profile create` 每次是新进程，立即生效。
+
 ## 验 + 重打
 
 ```bash
@@ -82,8 +112,8 @@ python patches/verify_and_reapply.py --apply
 patch 文件内容会随上游行号漂移，重打成功后**重新生成**：
 
 ```bash
-cd /c/Users/ianle/AppData/Local/hermes/hermes-agent
-git diff > /c/Users/ianle/AppData/Local/hermes/patches/local-core-patches-$(date +%Y%m%d).patch
+cd /c/Users/<user>/AppData/Local/hermes/hermes-agent
+git diff > /c/Users/<user>/AppData/Local/hermes/patches/local-core-patches-$(date +%Y%m%d).patch
 ```
 
 `git apply` 打不上（上游改了同一段）= 照上面「补丁内容」手工改，别硬套 patch。
