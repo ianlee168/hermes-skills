@@ -152,6 +152,7 @@ def main():
         cred = load_json(CRED, {}) or {}
         user, pwd = cred.get("username"), cred.get("password")
         status_map = {}
+        fresh_map = {}
         if user and pwd:
             import http.cookiejar
             cj = http.cookiejar.CookieJar()
@@ -164,6 +165,11 @@ def main():
                 accs = json.loads(opener.open(urllib.request.Request(server + "/accounts"), timeout=25).read())["data"] or []
                 for a in accs:
                     status_map[a.get("openid")] = a.get("status")
+                    fresh_map[a.get("openid")] = {
+                        "expires_in": a.get("credential_expires_in"),
+                        "refresh_obs": a.get("refresh_token_observed_at"),
+                        "product": a.get("scan_product"),
+                    }
                     accounts.append({"openid_tail": (a.get("openid") or "")[-6:],
                                      "nickname": a.get("nickname"), "status": a.get("status")})
             except Exception as e:
@@ -177,6 +183,17 @@ def main():
             out("account %s: %s" % (tag, st))
             if st is not None and st != "alive":
                 problems.append("账号 %s 状态=%s（需重新扫码）" % (tag, st))
+
+            # 2b. 保活层：OAuth 凭据剩余寿命过短 = keepalive 没在续期，掉线前兆
+            fr = fresh_map.get(oid) or {}
+            exp_in = fr.get("expires_in")
+            min_exp = int(os.getenv("YYB_MIN_EXPIRE", "1800"))
+            if isinstance(exp_in, (int, float)) and exp_in < min_exp:
+                problems.append("账号 %s 凭据仅剩 %d 秒（阈值 %d）→ keepalive 未续期，很快会掉线"
+                                % (tag, int(exp_in), min_exp))
+            if fr:
+                out("cred %s: product=%s expires_in=%s refresh_obs=%s"
+                    % (tag, fr.get("product"), exp_in, fr.get("refresh_obs")))
 
             # 逐号 getCode：非 alive 的号必然 502，先记下
             code = None
