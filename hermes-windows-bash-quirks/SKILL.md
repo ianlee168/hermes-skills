@@ -97,7 +97,7 @@ correct response for each.
 
 另外：禁止 `Get-ChildItem D:\ -Recurse`（实测 283 秒超时白烧），结果一律 `Out-File -Encoding utf8` 落盘再读。
 
-## 硬规矩:测试/临时文件不许落 C 盘(2026-09-22 用户明令)
+## 硬规矩:测试/临时文件不许落 C 盘(2026-09-22 陛下明令)
 
 **"你的测试文件今后永远不要用C盘!!!别的盘都可以"** —— C 盘只放 Hermes 自身
 (`C:\Users\<user>\AppData\Local\hermes`)与系统文件。
@@ -145,6 +145,39 @@ Windows 的 `sudo.exe` 会报 `error: unexpected argument '-S' found`(它不认 
   ③ 需要探测"要不要密码"就直接问用户,别用命令去试。
 - 万一真需要 sudo:先向用户说明要做什么、让他在交互终端输一次(Hermes 会**按会话缓存**,
   同会话后续不再问)。**不要**建议把 sudo 密码塞进 `~/.hermes/.env`,更不要自己留一份。
+
+## git 远程操作弹 `CredentialHelper` 小窗:没人点就静默卡死
+
+现象:agent 一跑 `git clone/push/fetch/ls-remote`,屏幕上冒出标题 `CredentialHel…` 的
+"Select a credential helper"(`<no helper>` / `wincred` / `manager` / `gcloud.cmd`)。没人点就
+一直挂着,agent 侧看到的是 terminal 调用烧掉 ~200s 后被超时杀掉,**没有声音、没有报错**。
+用户不在电脑边时整条任务静默停摆。
+
+根因:Git for Windows 2.53+ 在 **system gitconfig** 里写了 `credential.helper = helper-selector`
+(`git-credential-helper-selector.exe`)。它在 Hermes 的非交互子进程里既不委派给选中的 helper
+也不报错,直接拉 GUI。在那个窗口里"选一次"只写 `credential.helperselector.selected=manager`
+到 `~/.gitconfig`,**并不能治好**。
+
+判定(两秒出结果):
+
+```bash
+printf 'protocol=https\nhost=github.com\n\n' | GIT_TERMINAL_PROMPT=0 timeout 10 git credential fill
+#   → fatal: could not read Username for 'https://github.com'
+printf 'protocol=https\nhost=github.com\n\n' | git-credential-manager.exe get
+#   → username=… + password=…   ← GCM 本身好的,坏的是中间那层 selector
+```
+
+修法(全局;`credential.helper ""` 空值是**重置**继承列表的关键,只写 manager 会追加在后面、selector 照样先跑):
+
+```bash
+git config --global credential.helper ""
+git config --global --add credential.helper manager
+git config --global credential.interactive false   # 需要认证时立即失败,不再弹任何 GUI
+```
+
+副作用要一起说清:`credential.interactive=false` 后凭据过期会直接报错而非弹窗;
+需要交互登录时单条命令临时开:`git -c credential.interactive=true push`。
+完整诊断/验证步骤见 skill `github-auth` 的 PITFALL 节。
 
 ## The 5 Block Patterns (and the right response)
 
@@ -1172,7 +1205,7 @@ A non-exhaustive list of Windows-bash gotchas that come up:
 - **`which` finds Windows .exe when in PATH** but the bash `type`
   builtin and `where` (Windows) give different results. Use
   `command -v <name>` for the most reliable cross-shell check.
-- **LAN 主机简写会被当成另一个 IP(2026-09-13 实测)。** 用户和笔记里习惯写 `50.206` /
+- **LAN 主机简写会被当成另一个 IP(2026-09-13 实测)。** 陛下和笔记里习惯写 `50.206` /
   `50.161` / `50.1`(省掉 `192.168.50.` 前缀),但 `ping 50.206`、`curl 50.206:8123`
   里的 `50.206` 是**合法的 IPv4 写法 = 50.0.0.206** —— 命令会真去连那个公网地址,
   于是超时/无路由,看起来像"那台机器挂了"。判据:Windows ping 回显会把它规范化成

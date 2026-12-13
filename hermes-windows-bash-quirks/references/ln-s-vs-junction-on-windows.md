@@ -37,9 +37,9 @@ done
 
 **`ls -la` output (the "evidence" that things failed):**
 ```
-drwxr-xr-x 1 <user> <group>   0  6月 11 03:59 xiaohu-subtitle-polish
-drwxr-xr-x 1 <user> <group>   0  6月 11 03:59 xiaohu-video-download
-drwxr-xr-x 1 <user> <group>   0  6月 11 03:59 xiaohu-video-md
+drwxr-xr-x 1 ianlee 197121   0  6月 11 03:59 xiaohu-subtitle-polish
+drwxr-xr-x 1 ianlee 197121   0  6月 11 03:59 xiaohu-video-download
+drwxr-xr-x 1 ianlee 197121   0  6月 11 03:59 xiaohu-video-md
 ```
 
 No `l` (link) marker. All three showed as `d` (directory). The

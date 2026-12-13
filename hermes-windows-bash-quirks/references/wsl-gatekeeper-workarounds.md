@@ -160,7 +160,7 @@ Critical for any script that touches files from both sides:
 
 **Gotchas:**
 - Backslashes inside WSL bash are escape chars. `C:\Users\<user>`
-  becomes `C:Users<user>` (the `\U` and `\i` are stripped). Always
+  becomes `C:Usersianle` (the `\U` and `\i` are stripped). Always
   use forward slashes in WSL scripts.
 - `/mnt/c/` mounts are slow for high-I/O workloads (Whisper
   reading a 1GB model from /mnt/c takes ~3x longer than from WSL
