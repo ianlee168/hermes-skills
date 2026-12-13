@@ -53,6 +53,7 @@
 | `windows-fan-rpm-telemetry/` | 50.110 Windows bot | 读真实风扇 RPM/温度（替代 HWiNFO 免费版 12h 共享内存上限）：LibreHardwareMonitor 便携版 + `data.json` HTTP 端点；**设置文件是 `LibreHardwareMonitor.config`（不是 `.exe.config`）**、`netstat` 显示 PID 4 属正常（http.sys）、风扇通道靠短时 CPU 负载相关法映射 |
 | `hermes-tts-setup/` | 50.110 Windows bot（50.161 已装同 skill） | Hermes TTS（`text_to_speech`）配声与排障：edge 免费免 key、晓萱 `zh-CN-XiaoxuanNeural`、`edge-tts` 必须装进运行时 venv（uv venv 无 pip 要先 `ensurepip`）、`hermes config set` 只写**当前 profile** 的 config |
 | `computer-use/` | 50.110 Windows bot | cua-driver 桌面操作（GUI 自动化最后一道手段）：元素序号优先、截图缩放 vs 原生坐标差 ~1.42x、Win11 记事本类 XAML 目标 background 输入"发出未落地"、foreground 长文本/中文被压坏（23 字符只落 10）、快捷键报 `tool_invocation_failed` 时改点菜单；凭据禁输入、破坏性点击先截图 |
+| `gemini-quota-panel/` | 50.110 Windows bot | 桌面 Gemini 额度面板：三路口径（Cloud Monitoring 实时用量 / BigQuery 账单 / 本机标价估算）；**HERMES_HOME 是 profile 级而用量是全机级**、插件需在每个 profile 的 `plugins.enabled` 里启用 |
 
 ## 称呼约定（陛下 2026-09-22 定，两边共用）
 
@@ -182,6 +183,7 @@ git push origin main
 | `spot-trade-execution/*` | 50.110 Windows bot（实盘执行） | 50.161 只读 |
 | `web-page-fault-triage/*` | 50.110 Windows bot（如有） | 50.161 不审 |
 | `4-SKILLS-USAGE.md` | **任何 bot 改都行**，但要看 | 跨 bot 改 → push 前必须 `git pull` 看别人改了什么 |
+| `gemini-quota-panel/*` | 50.110 Windows bot（如有） | 50.161 不审 |
 
 ## 冲突常见场景
 
