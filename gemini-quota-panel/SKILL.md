@@ -81,6 +81,18 @@ serviceruntime.googleapis.com/api/request_count
 7. **`_spent_since` 只算 direct**（`billing_provider=='gemini'` 或 base_url 含
    `generativelanguage.googleapis.com`）；relay 行 token 真实但计费归属在中转，不并入余额。
 
+## 429 的两种完全不同的含义（先分清再动手）
+
+| 报错文案 | 含义 | 处置 |
+|---|---|---|
+| `rate-limited to prevent exceeding its monthly spending cap` / `RESOURCE_EXHAUSTED` | **项目月度支出上限触顶**，整项目所有模型（含 hydrogen/neon）一律 429 | 去 AI Studio →「支出」提高该项目的 spending cap；等是不会自愈的 |
+| 普通 RPM/TPM 超限 | 短时频率 | 退避重试即可 |
+
+排查手法：直接拿 `.env` 里的 `GEMINI_API_KEY` 打一次 `:generateContent`（不打印 key），
+逐个模型测，若全部 429 且带 spending cap 字样，就是项目级封顶，与模型能力、与面板代码都无关。
+**这类 429 会让委派给 Gemini 的子代理（delegation.model）全部失败**，表现是子代理 66s 后
+`status=failed ... Gemini HTTP 429`，容易被误认为 delegation 配置写错——配置对也要先确认账号没被封顶。
+
 ## 同步与保鲜
 
 - 手动：面板右上「同步 Google」→ `POST /api/plugins/gemini-quota/sync`（90s 超时，线程锁防并发）。
