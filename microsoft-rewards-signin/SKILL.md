@@ -133,6 +133,19 @@ services:
  int(time.time()//30)), sha1)` → 动态截断取 6 位。容器侧已内置 `dist/browser/auth/methods/Totp2FALogin.js`(otpauth),
 环境变量名就是 `ACCOUNT_<N>_TOTP_SECRET`(映射见 `dist/util/Load.js`, 无 ConfigEnvOverrides 项)。
 
+## 实测(2026-12-13): 用户自己把通行密钥加回来 → 签到重新断；三件事要一起收尾
+
+- 用户会在被微软弹窗劝「保存通行密钥」时**顺手加回去**(本次存进 Google Password Manager)，容器隔天又断。判据最快：`browser_exec(local=true)` 开
+  `https://account.live.com/proofs/manage`，若跳到 `login.microsoft.com/<tid>/bridge/fido` = 密钥又在了。
+- 删密钥前**必须先给用户独立的第二因素**，否则他只会陷在「密码过、验证码过不去」里，然后又被微软劝着加回密钥：
+  把 `.env` 的 `ACCOUNT_1_TOTP_SECRET` 导出成本机 txt + 用 `uv run --with segno` 生成 `otpauth://totp/Microsoft:<邮箱>?secret=…&issuer=Microsoft` 二维码 PNG，让他扫进 Authenticator。
+- **验证密钥是否真的装对**(不碰密码、不登出)：按密钥算当前/下两个 30s 窗口的 6 位码，让他报 App 上看到的那一个，比对一致即可。
+- 删密钥的点击要点：`使用密钥` 是折叠区，先 `A.pullout-link` 点开 → 从 `Google Password Manager` 文本节点向上找最近含「删除」按钮的 `pullout` 祖先再点(**页面另有一个** `BUTTON#Remove` 属于「输入密码」行，点错删的是密码) → 弹窗「删除密钥?」主按钮 `#iBtn_action`。删完回读：`hasGoogle=false`、无「使用密钥」段、`输入验证器应用中的验证码` 仍在。
+- **验证进度别只重启容器**：`docker restart` 不重读 env_file。本次现场抓到 `.env`(15 位) 与容器实际环境(14 位) 不一致 —— 容器一直在用旧密码，日志刷 `此密码不是你的 Microsoft 帐户的正确密码`。必须 `docker compose up -d --force-recreate`。
+- **比密码要用字节比对，不能比 sha256 前缀**：`grep … .env | tr -d '\r' | sha256sum` 里带着换行符，和 `docker exec … printf %s "$VAR" | sha256sum` 必然不同 → 会误判「密码不一致」。正解：两边各写一个文件，`wc -c` + `cmp -l`(前 15 字节相同即一致)。
+- 修好后的黄金四行(实测 3 分钟内全出)：`密码输入成功` → `OAuth请求解析完成 → oauth20_desktop.srf` → `移动访问令牌已接收` → `每日签到完成`(当天已签过则 `pointsGained=0`，正常)。
+- 附带结论：之前刷的 `code=missing → 跳过应用活动` 不是独立故障，是通行密钥/半登录态连带的；密钥删掉、密码对齐后它自己就消失了。
+
 ## 登录失败排查(最常踩)
 
 - **Windows PIN ≠ 账号密码**: PIN 绑设备(TPM),容器里永远无法用 PIN 登录;要真实微软网页密码,让用户浏览器 account.microsoft.com 验证/重置
