@@ -93,6 +93,25 @@ serviceruntime.googleapis.com/api/request_count
 **这类 429 会让委派给 Gemini 的子代理（delegation.model）全部失败**，表现是子代理 66s 后
 `status=failed ... Gemini HTTP 429`，容易被误认为 delegation 配置写错——配置对也要先确认账号没被封顶。
 
+## 改 spending cap 前：先确认「哪个账号 / 哪个项目」（本机最容易翻车的一步）
+
+本机同时存在多个 Google 账号，各自挂不同项目，AI Studio 的 Spend 页**只显示当前登录账号的项目**。
+在错误的号上改 cap，页面会显示「已生效」，但被限流的项目一点没变——白忙，还容易误判成「cap 改了没用」。
+
+判别三步（全部机读，不要靠肉眼）：
+
+1. **key 属于谁**：读 `.env` 的 `GEMINI_API_KEY`，只比对**尾 4 位**（永不打印全值）。
+2. **项目归属**：`gcloud billing projects describe <project> --format=json` → 看 `billingAccountName` 与
+   `billingEnabled`；`gcloud projects list` 列出该账号名下全部项目。
+3. **交叉验证 key→项目**：查该项目 Cloud Monitoring 的 `generate_requests_per_model/usage` 与
+   `serviceruntime.googleapis.com/api/request_count`，若 `by_model` 与我们实际调用的模型/次数吻合
+   （尤其 tts / live 这类独特模型），即可确认 key 属于该项目。
+
+典型混淆：`<GOOGLE_ACCOUNT_SECONDARY>` → `pelagic-quanta-*`（结算账号可能「无效」→ 免费层级 RPD 20）；
+`<GOOGLE_ACCOUNT_PRIMARY>` → `gen-lang-client-0301850265`（Hermes 实际在用的 key）。
+**Spend 页 URL 带 `?project=` 不代表显示的就是那个项目**——地址栏正确、账号不对时页面会回落到该账号自己的项目。
+改完必须回读页面上的项目下拉框与「当前已用/上限」数字确认。
+
 ## 同步与保鲜
 
 - 手动：面板右上「同步 Google」→ `POST /api/plugins/gemini-quota/sync`（90s 超时，线程锁防并发）。
