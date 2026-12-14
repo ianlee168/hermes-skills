@@ -186,12 +186,15 @@ def main():
             if st is not None and st != "alive":
                 problems.append("账号 %s 状态=%s（需重新扫码）" % (tag, st))
 
-            # 2b. 保活层：appstore 凭据每 ~2h 由 keepalive 续期 → 看 expires_at 的实际剩余，不看
-            #     credential_expires_in（那是静态窗口值，永远 7200，拿它判死活永不触发）
+            # 2b. 保活层：keepalive 实测约每 1h58m 续一次（每次把 expires_at 推到 now+7200s），
+            #     所以 expires_at-now 正常会在 7200s → ~120s 之间锯齿摆动，**不能**拿"剩余秒数小"
+            #     当报警（2026-12-14 10:40 就是这样误报的：采样点正好落在续期前 2 分钟）。
+            #     真判据只有两条：
+            #       a) 已过期（left <= 0）
+            #       b) expires_at 超过 stall_h 小时没推进（正常 ~2h 推进一次，默认 4h = 2 个周期）
             fr = fresh_map.get(oid) or {}
             exp_at = fr.get("expires_at")
-            min_left = int(os.getenv("YYB_MIN_LEFT", "600"))
-            stall_h = float(os.getenv("YYB_STALL_HOURS", "3"))
+            stall_h = float(os.getenv("YYB_STALL_HOURS", "4"))
             prev_cred = (load_json(STATE, {}) or {}).get("cred") or {}
             if isinstance(exp_at, (int, float)) and exp_at:
                 left = int(exp_at - time.time())
@@ -199,11 +202,12 @@ def main():
                 p = prev_cred.get(oid) or {}
                 same = p.get("expires_at") == int(exp_at)
                 seen = time.time() if not same else float(p.get("seen") or time.time())
-                if left < min_left:
-                    problems.append("账号 %s 凭据仅剩 %d 秒 → keepalive 未续期，即将掉线" % (tag, left))
+                if left <= 0:
+                    problems.append("账号 %s 凭据已过期（剩余 %d 秒）→ keepalive 没续上，已掉线"
+                                    % (tag, left))
                 elif same and (time.time() - seen) > stall_h * 3600:
-                    problems.append("账号 %s 凭据 %d 小时没推进 expires_at → keepalive 疑似停滞"
-                                    % (tag, int((time.time() - seen) // 3600)))
+                    problems.append("账号 %s 凭据 %.1f 小时没推进 expires_at → keepalive 停滞"
+                                    % (tag, (time.time() - seen) / 3600))
                 cred_state[oid] = {"expires_at": int(exp_at), "seen": int(seen)}
 
             # 逐号 getCode：非 alive 的号必然 502，先记下
