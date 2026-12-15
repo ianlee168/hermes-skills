@@ -121,6 +121,21 @@ powershell -NoProfile -Command "Set-Clipboard -Value '要输入的多行文本'"
 - **验收**:外部可见的效果(GUI 里改了设置)要重新截图确认,截图路径在结果的
   `screenshot_path`;用户要看画面时才用 `MEDIA:<path>` 交付,内部用的截图不必贴出来。
 
+## 升级驱动(官方路径)
+
+二进制在 `~/.cua-driver/packages/releases/<ver>-x86_64-pc-windows-msvc`, `packages/current` 软链+`~/AppData/Local/Programs/Cua/cua-driver/bin` 转发。别手拆压缩包:
+
+```bash
+cua-driver check-update --no-cache --json   # latest_version / update_available
+cua-driver update --apply                   # 走官方 install.ps1,装完自动做自检
+cua-driver stop                             # 必须:旧 daemon 还跑着旧二进制
+cua-driver --version && cua-driver status   # 下一次 computer_use 调用会按需把新 daemon 拉起来
+```
+
+- 稳定通道只看 **0.73.x**(0.73.3→0.73.7),`check-update` 报的 latest 才是 channel 认可版;GitHub 上更晚的 0.76.x 是 prerelease(当天 macOS Open 面板/Linux KWin 修复),Windows 无收益,不强装。
+- `update --apply` 副作用:会**顺带注册登录自启** Scheduled Task `cua-driver-serve`(RunLevel=Highest, `cua-driver autostart status` 查),并试图给 Claude Code/Codex 接 MCP(输出里的 `could not connect ... codex` 是 npm shim 不是 exe,可忽略)。
+- 升完用 `computer_use action=list_windows` + `capture mode=vision` 各来一次当冒烟测试;`cua-driver status` 平时显示 not running 是正常的(Hermes 按调用起停)。
+
 ## 快速自检(装完/换机器后跑一遍)
 
 1. `list_windows` 能列出窗口 → 驱动活着。
