@@ -169,7 +169,7 @@ def main(argv):
         pushed = False if no_push else tg_send(msg)
     elif signals and baseline and not no_push:
         msg = "【YYB 上游可能有修复迹象】\n" + "\n".join("- " + s for s in signals)
-        msg += "\n\n现在的 release: %s\n接着做: ssh 到 NAS 重建/切新版 → 用主力微信重扫 → 单跑阿维塔+捷停车验证" % now.get("release")
+        msg += "\n\n现在的 release: %s\n接着做: ssh 到 NAS 切新版 → 先查 accounts/getCode 判断要不要重扫(能取码就别让用户扫) → 单跑阿维塔+捷停车验证" % now.get("release")
         pushed = tg_send(msg)
     elif signals and not baseline:
         print("首次建立基线，信号仅记录不推送")
