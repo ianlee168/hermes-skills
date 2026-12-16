@@ -150,3 +150,17 @@ subprocess.run([sys.executable, "/tmp/aprobe/avatr_sign.py"], cwd="/tmp/aprobe")
 **v0.3.21 的 appstore 修复已验证生效(2026-12-12)**: 用主力微信扫 v0.3.21 生成的 appstore 码 → `poll` 直接 `authorized/errcode 405`(不再 403/409)→ `confirm` 返回 `code=0`、新账号 `status:alive`、**openid 回到官方 32 位形式**(`owNAX6gO…`),不再带 `pcmgr:` 前缀。切回官方渠道只需改两份 config 的 openid + 单跑两个脚本: `sed -i "s/pcmgr:<uin>/<新openid>/g" config.json jesting/config.json`(先 `cp` 到 `.bak-<ts>`),改完 `getCode` 200 且阿维塔 `✅ 签到成功`、捷停车 `📊 成功: 1/1`、`yyb_watch --no-push` 报 `bind=1` 即闭环。老 pcmgr 账号可留着当备用(脚本只按 config 里的 openid 取码)。⚠️ appstore 账号创建时 `credential_expires_in` 只有 **7200s**(OAuth refresh token 窗口),靠 `YYB_KEEPALIVE_INTERVAL=2m` 维持,别拿这个数字当成“两天又掉了”。
 
 **不要为这类到期挂监测**(2026-10-03 用户明确否决): 阿维塔 App 自己会提醒用户去签到, 用户从 app 知道后就来找 agent 重扫。agent 收到"阿维塔/捷停车挂了"的消息时, 直接按上面 1-8 步走(取二维码 MEDIA 发用户扫 → poll → **confirm** → 单跑验证), 全程不需用户登 YYB 后台或提供密码。
+
+## v0.3.23 升级(2026-12-17, 从 v0.3.21 直跳, **无需重扫**)
+
+**上游节奏**: 2026-12-11~12-17 一周发了 0.3.19→0.3.23 五个版本(腾讯连环在校验上加码)。评估新版只看两件事: release notes 是否涉及本渠道(我们用 `appstore`) + 最新 issue 有没有"刚更新还是坏"的反馈。
+
+- **v0.3.22(12-14)是未完成的修**: 号称修应用宝扫码 403(#199), 但多人实测仍 403(#205) —— 腾讯真正校验是「必须有一条用该 guid 注册的 `wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe` 常驻订阅连接在线, 回调期间不能断」。
+- **v0.3.23(12-17)才是真修**: 应用宝/手游助手设备登记 + 周期心跳(默认 300s/15s, 可调 `YYB_APPSTORE_PING_INTERVAL`/`YYB_APPSTORE_PING_TIMEOUT`/`YYB_APPSTORE_QIMEI36`), 统一扫码会话/启动恢复/回调设备标识。启动日志多一行 `device subscription heartbeat: interval=5m0s pong_timeout=15s`。compose.yaml 与 0.3.21 无差异, 不必往 .env 加任何东西(新 env 走默认)。
+- **升级步骤(可回滚, 与 0.3.21 同款)**:
+  1. `docker tag ghcr.io/525815266/yyb-go-enhanced:0.3.21 local/yyb-go:rollback-v0321-<date>` + `cp -a data data.bak-v0321-<date>`
+  2. `git reset --hard v0.3.23`(VERSION 变 0.3.23) → `docker pull ghcr.io/525815266/yyb-go-enhanced:0.3.23`
+  3. `.env` 把 `YYB_IMAGE=` pin 到 `:0.3.23` → `docker compose up -d --force-recreate yyb-go`
+  4. 对表: `docker inspect yyb-go --format '{{.Image}}'` == `docker image inspect <tag> --format '{{.Id}}'`(且与原 0.3.21 digest 不同) + `/health` 200
+- **不需要重扫**: 0.3.21 时代创建的 appstore 账号(credentials 里没有 device_guid)升级后仍 `alive`, `getCode` 200 / 32 位 code 正常, 阿维塔/捷停车/巡检全绿。`GET /accounts` 里 `heartbeat.connected=false` 是老账号没绑 device_guid 的**正常表现**(订阅心跳只给新扫的账号起), 别为它让用户扫码。设备订阅只影响扫码/回调路径, `getCode`/keepalive 不走它 → 等真到期/掉线再重扫, 那时 0.3.23 的新链路才是修好的。
+- **升级后验证顺序**: `/health` → 登录 `GET /accounts`(status=alive, rescan_recommended=false) → qinglong 容器内 `POST /wxapp/getCode`(code len 32) → `docker exec -w /ql/data/scripts qinglong python3 avatr_sign.py`(今日已签则报 `今天已签到过`) → `docker exec -w /ql/data/scripts/jesting qinglong python3 jesting.py`(看 `📊 成功: 1/1`) → `docker exec qinglong python3 /ql/data/scripts/yyb_watch.py --no-push`(三层全绿)。
