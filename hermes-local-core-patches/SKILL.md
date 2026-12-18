@@ -19,8 +19,29 @@ metadata:
 - 建 cron job 时 prompt 里贴了代码块被 `Blocked: prompt matches threat pattern` 拦掉。
 - 补丁在但行为没变 —— 多半是 gateway 没重启。
 
-本机 50.110 的 Hermes checkout 带 2 处上游没有的改动。`hermes update`
+本机 50.110 的 Hermes checkout 带 2 处上游没有的改动（weixin 那处 2026-12-13 起改为改目录插件，
+见上面「2026-12-13 现状」，另有第三处 profile 创建锁补丁）。`hermes update`
 （autostash / ZIP fallback / 换 venv）会把它们吃掉，**每次 update 之后必须验**。
+
+## 2026-12-13 现状（v1.0.7 之后重新核过，先看这一节）
+
+- **weixin 适配器已搬到目录插件**：`$HERMES_HOME/plugins/weixin/adapter.py`，不再在 checkout 的
+  `plugins/platforms/weixin/`（旧路径不存在）。插件用 `hermes plugins update` 更新；
+  **每次插件更新后都要复查 channel_prompt 补丁有没有被覆盖**（它是直接改插件文件，update 可能还原）。
+- **`sleep(600)→5` 那条作废**：插件新版遇到会话过期直接
+  `Session expired; marking adapter fatal and stopping poll loop`（事件 `weixin_session_expired`），
+  不再原地睡 10 分钟。
+- **第三处本地补丁（Windows 建 profile 报 Access is denied 的锁）**：12/12 加的，1.0.4–1.0.7
+  的 update 又把它吃掉了，2026-12-13 从 update autostash 手工恢复：
+  - `hermes_cli/profiles_initialization.py`：`publish_staging` 在 win32 对 `PermissionError`
+    每 250ms 重试、最多 40 次（约 10 秒，只在目标名还空着时）
+  - `hermes_cli/desktop_plugin_halves.py` 的 `_homes()` 与
+    `apps/desktop/electron/desktop-plugins-root.ts` 的 `localHomes` / `migrateProfileScoped`：
+    跳过 `.` 开头的目录（`profiles/.<name>.staging-<pid>`、`.deleted`、`.broken`）
+- `patches/verify_and_reapply.py` 已改到新路径：weixin 两项查 `$HERMES_HOME/plugins/weixin/adapter.py`，
+  删掉了 sleep 检查；cron 行为探针不变。合并补丁 `patches/local-core-patches-20261213.patch`。
+- update 留下的 `hermes-update-autostash-*` stash 已清理（2026-12-13），补丁文本备份在
+  `patches/update-autostash-20261129.patch`、`patches/update-autostash-20261212.patch`。
 
 ## 现路径（2026-11-28 核实，上游已搬过家）
 
@@ -58,36 +79,6 @@ checkout（两台机器都要打，别只修一台）：
    - 起因：cron prompt 粘 runbook 片段（含 `visudo`、`rm -rf /`、`cat .env` 示例）被 strict 扫描误拦，
      job 建不起来。**代价**：围栏里的真载荷也绕过 strict tripwire；含 skill 的 job 本就走 loose 扫描
      （`_scan_cron_skill_assembled`），实际风险很小。用户说撤就撤这一条。
-
-3. `publish_staging` / plugin-half 同步（Windows 建 profile 发布失败，见下节「补丁 3」）
-
-## 补丁 3：Windows 上建 profile 发布失败（WinError 5 拒绝访问）
-
-现象：桌面端「新建 bot」或 `hermes profile create` 报
-`[WinError 5] 拒绝访问。: '...profiles\.<name>.staging-<pid>' -> '...profiles\<name>'`，profile 没建出来
-（staging 被 `rmtree(ignore_errors=True)` 削掉一半，`profiles/.deleted/<name>` 留 `incomplete` 标记，
-`profile list` 与 `hermes gateway ensure` 从此每次报「Deletion of profile ... did not finish」）。
-
-原因：Windows 目录改名要求整棵树**没有任何被持有的句柄**。发布发生在整棵克隆刚写完的同一秒内，
-这一秒里有三种东西会捏住 staging 里的文件：Defender 实时扫描、桌面端 plugin-half 同步
-（`reconcile_desktop_halves` 把 `profiles/` 下**所有**目录、包括 `.xxx.staging-*` 都当 profile home 去读）、
-索引器。实测：开放式持着 staging 里一个文件，目录 rename 立刻 WinError 5。
-
-改动（3 个文件）：
-
-1. `hermes_cli/profiles_initialization.py::publish_staging` —— Windows 下 WinError 5 重试 40×250ms（约 10s）；
-   目标目录已存在仍按「already exists」报，锁超过预算照旧抛，不挂死。
-2. `hermes_cli/desktop_plugin_halves.py::reconcile_desktop_halves_report` —— 只把非 `.` 开头的目录当 home。
-3. `apps/desktop/electron/desktop-plugins-root.ts`（`localHomes`、`migrateProfileScoped`）同样过滤点目录；
-   **Electron 侧要重新构建才生效**，改源码不影响当下运行的 app。
-
-验：`python <skill>/scripts/probe_profile_create_win_lock.py <HERMES_HOME>` → 5 项全 PASS
-（1.5s 锁能被等过去、30s 锁 10s 内放弃、点 staging home 不被读、真 profile home 照读）。
-
-补丁快照：`$HERMES_HOME/patches/local-profile-create-win-lock-20261212.patch`。
-
-生效范围：改的是核心模块，**跑着的 gateway / 桌面端进程里还是旧字节码** —— 桌面端下次建 profile 仍走旧逻辑，
-直到 gateway 或桌面端重启（重启会切断当时那一轮对话，见下文）。`hermes profile create` 每次是新进程，立即生效。
 
 ## 验 + 重打
 
