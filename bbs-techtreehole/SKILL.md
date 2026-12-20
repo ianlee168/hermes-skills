@@ -2,7 +2,7 @@
 name: bbs-techtreehole
 category: self-hosted
 description: bbs.techtreehole.com 论坛（NodeBB）「科技树洞」部署、运维与故障排查。涵盖 Docker/Redis/Mongo 架构、NodeBB 安装向导、版本升级、403/500 排查、admin 密码重置、lucky 反代。
-version: 2.2.0
+version: 2.4.0
 author: ianlee168
 platforms: [linux, windows]
 tags: [nodebb, forum, techtreehole, redis, mongo, lucky, reverse-proxy]
@@ -17,7 +17,7 @@ tags: [nodebb, forum, techtreehole, redis, mongo, lucky, reverse-proxy]
 | 域名 | bbs.techtreehole.com |
 | 外网 URL | https://bbs.techtreehole.com:16666（DNS A 指向家宽**动态**公网 IP，会变——勿硬编，每次现查 `getent hosts bbs.techtreehole.com`；2026-10-08 实测 111.194.59.132，早前记录 123.114.199.136 已失效。端口 443 由 iStoreOS 自己占着（自签证书 + 对 RFC1918 源返 403），**不是** bbs 入口） |
 | 内网 URL | http://192.168.50.1:4567 |
-| 软件 | NodeBB v4.16.7（2026-11-13 升级，v4.16.3 → v4.16.7）；当前已为上游最新版 |
+| 软件 | NodeBB v4.17.1（2026-12-20 升级，v4.16.9 → v4.17.1 跨 minor；含一批安全修复：API token 归属校验、gmod 读聊天消息、会话撤销、已封禁用户调 API、socket 权限、路由权限等）；当前已为上游最新版 |
 | 数据库 | MongoDB（容器 `nodebb-mongo`）+ Redis（容器 `nodebb-redis`），网络 `nodebb_nodebb-net` |
 | 反向代理 | iStoreOS 路由器（公网 IP **动态**，2026-10-08 实测 111.194.59.132，勿硬编）Lucky，暴露外网 16666 |
 | NAS SSH | root@192.168.50.1 / <PASSWORD_从_gbrain_获取> |
@@ -35,7 +35,7 @@ tags: [nodebb, forum, techtreehole, redis, mongo, lucky, reverse-proxy]
 
 ```
 用户 → lucky反代(bbs.techtreehole.com:16666；公网 IP 动态，现查 `getent hosts bbs.techtreehole.com`) → NAS Docker nodebb(:4567)
-  └─ nodebb (ghcr.io/nodebb/nodebb:4.16.2，当前最新)
+  └─ nodebb (ghcr.io/nodebb/nodebb:4.17.1，当前最新)
       ├─ nodebb-mongo (MongoDB)
       └─ nodebb-redis (Redis)
 ```
@@ -66,7 +66,7 @@ services:
       - nodebb-net
 
   nodebb:
-    image: ghcr.io/nodebb/nodebb:4.16.2
+    image: ghcr.io/nodebb/nodebb:4.17.1
     container_name: nodebb
     restart: unless-stopped
     depends_on:
@@ -248,9 +248,10 @@ mkdir -p "${BACKUP_DIR}"
 
 docker exec nodebb-redis redis-cli SAVE
 cp -r /mnt/user/appdata/nodebb/db/redis "${BACKUP_DIR}/"
-docker exec nodebb-mongo mongodump --out /data/db/mongodump_upgrade
-cp -r /mnt/user/appdata/nodebb/db/mongo/mongodump_upgrade "${BACKUP_DIR}/mongo"
-rm -rf /mnt/user/appdata/nodebb/db/mongo/mongodump_upgrade
+# mongodump 直接落盘到备份目录：不要「cp 一份再 rm 原目录」——挪过去就等于完成备份，
+# 且符合「删除要单次同意」的红线（数据目录里绝不留 rm -rf）。
+docker exec nodebb-mongo mongodump --out /data/db/mongodump_upgrade --quiet
+mv /mnt/user/appdata/nodebb/db/mongo/mongodump_upgrade "${BACKUP_DIR}/mongo"
 
 cp -r /mnt/user/appdata/nodebb/config "${BACKUP_DIR}/"
 cp /mnt/user/appdata/nodebb/docker-compose.yml "${BACKUP_DIR}/"
@@ -263,7 +264,9 @@ set -e
 echo "正在回滚 NodeBB 到升级前状态..."
 cd /mnt/user/appdata/nodebb
 cp -f ${BACKUP_DIR}/docker-compose.yml ./docker-compose.yml
-rm -rf config && cp -r ${BACKUP_DIR}/config ./config
+# 旧 config 挪走而不是 rm -rf：回滚本身也要可回滚
+[ -d config ] && mv config config.rolledback-$(date +%Y%m%d_%H%M%S)
+cp -r ${BACKUP_DIR}/config ./config
 docker compose stop nodebb
 docker compose up -d nodebb
 echo "回滚完成！"
@@ -289,6 +292,11 @@ docker exec nodebb cat /usr/src/app/package.json | grep -m1 '"version"'
 curl -s http://192.168.50.1:4567/ | grep -o '<title>.*</title>'
 ```
 
+⚠️ **查版本别用 `docker exec nodebb node nodebb -v`**：不传 CONFIG 时它找不到配置 → 起 web installer →
+`EADDRINUSE: 4567` 一大段栈，看着像升级失败，其实只是探测方式错了。可信来源二选一：
+`docker exec nodebb cat /usr/src/app/package.json | grep -m1 '"version"'`，或 `docker logs nodebb | head -3`
+里那句 `NodeBB vX.Y.Z Copyright`。
+
 ⚠️ **重要（2026-08-23 实测）：官方 entrypoint 会自动跑数据迁移，不要手动跑 upgrade！**
 - 镜像 entrypoint（`/usr/local/bin/entrypoint.sh` 的 `build_forum()`）会对比 `install/package.json` 的 md5 与 `/opt/config/install_hash.md5`，**package.json 变化时自动执行 `nodebb upgrade --config=/opt/config/config.json`**，完成后写回 install_hash.md5
 - 实测 2026-08-23 v4.12.0→v4.15.1：compose up 后自动跑了 3 个迁移（activitypubFilterList→core blocklist、backfill trust_proxy、web_push subscriptions→endpoint keys），输出 `NodeBB Upgrade Complete!`
@@ -296,6 +304,13 @@ curl -s http://192.168.50.1:4567/ | grep -o '<title>.*</title>'
 - 验证迁移是否完成：`docker logs nodebb | grep -E "Upgrading|Upgrade Complete"`
 
 ### 升级时「第一次 npm install 报 EACCES → 容器自动重启后成功」是正常收敛，别当失败
+
+2026-12-20 4.16.9 → 4.17.1（跨 4.16.10 / 4.17.0 两个 minor）实测：只跑 1 个迁移（`[2026/9/23] Rename Global Moderators group to global-moderators`），
+npm install 一次通过（RestartCount=0，没有踩 EACCES），NodeBB Ready 后首页/登录页/`/api/config`/指纹资源全 200。
+4.17.0 起前端改 view transition API + topic URL 显示 post index；4.17.1 是集中安全修复版，同版本号内无新迁移逻辑，升级窗口短。
+### 升级前先清 stale 残留目录（省得二进宫）
+
+升级前检查 `docker exec -u 0 nodebb ls -d /usr/src/app/node_modules/.nodebb-*`：有半截 `root:root` 残留（上次安装失败留下的）就先 `mv` 到 `/tmp/` 挪走（不要 rm），再去 `docker compose up -d`，可避免「第一轮 EACCES → 容器重启 → 第二轮才成功」的半夜躺平窗口。
 
 2026-11-13 4.16.3 → 4.16.7 实测日志形状：
 
