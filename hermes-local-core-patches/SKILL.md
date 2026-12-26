@@ -29,7 +29,7 @@ metadata:
   它把本地改动 stash 成 `hermes-update-autostash-YYYYMMDD-HHMMSS` 但**故意不重新应用**
   （防本地改动静默跟着新版跑、把新安装弄坏）；文档 `updating.md`「Desktop updates never auto-restore」。
   所以只要走桌面自动更新，每次都会把 4 文件改动栁走 → 反复第 N 次。
-- **已装自动修复（2026-12-26）**：Windows 计划任务 `Hermes_LocalPatchHeal` 每 30 分钟跑
+- **已装自动修复（2026-12-26）**：Windows 计划任务 `Hermes_LocalPatchHeal` 每天 12:30 跑
   `scripts/heal-local-patches.py`。正常时静默；发现补丁丢了→ 工作树干净且存在 ≥2分钟的
   `hermes-update-autostash` 则 `git stash apply` → verify 通过→存 diff、导出并 drop 该 stash →
   启动 `scripts/restart-gateway-once-delayed.ps1`（75s 后杀网关并 `schtasks /Run Hermes_Gateway`）。
