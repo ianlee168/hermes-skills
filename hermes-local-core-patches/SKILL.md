@@ -23,6 +23,23 @@ metadata:
 见上面「2026-12-13 现状」，另有第三处 profile 创建锁补丁）。`hermes update`
 （autostash / ZIP fallback / 换 venv）会把它们吃掉，**每次 update 之后必须验**。
 
+## 为什么每次Desktop更新都吃补丁（2026-12-26 定论）+ 已自动修复
+
+- **根因（设计如此，不是bug）**：桌面 App 的更新器调用 `hermes update --keep-stash`，
+  它把本地改动 stash 成 `hermes-update-autostash-YYYYMMDD-HHMMSS` 但**故意不重新应用**
+  （防本地改动静默跟着新版跑、把新安装弄坏）；文档 `updating.md`「Desktop updates never auto-restore」。
+  所以只要走桌面自动更新，每次都会把 4 文件改动栁走 → 反复第 N 次。
+- **已装自动修复（2026-12-26）**：Windows 计划任务 `Hermes_LocalPatchHeal` 每 30 分钟跑
+  `scripts/heal-local-patches.py`。正常时静默；发现补丁丢了→ 工作树干净且存在 ≥2分钟的
+  `hermes-update-autostash` 则 `git stash apply` → verify 通过→存 diff、导出并 drop 该 stash →
+  启动 `scripts/restart-gateway-once-delayed.ps1`（75s 后杀网关并 `schtasks /Run Hermes_Gateway`）。
+  没有 stash 时回退到最新 `patches/local-core-patches-*.patch`；若只是 weixin 插件被插件更新重置，
+  会重插 `channel_prompt` 两行。日志 `logs/local-patch-heal.log`。
+  已用临时 clone 测过两条路径（stash apply 和 patch 文件回退）均恢复成功；计划任务手动跑过 exit 0。
+  临时不重启可用 `HERMES_HEAL_NO_RESTART=1`；改测其它 clone 用 `HERMES_HEAL_CHECKOUT` / `HERMES_INSTALL_DIR`。
+- 根治选项（未做）：把补丁提上游 PR；或按文档把改动提到自建分支 + `updates.parked_branch_strategy: update_in_place`
+  （当前是 stable tag 的 detached HEAD，走这条需换到 main 基分支）。
+
 ## 2026-12-13 现状（v1.0.7 之后重新核过，先看这一节）
 
 - **weixin 适配器已搬到目录插件**：`$HERMES_HOME/plugins/weixin/adapter.py`，不再在 checkout 的
