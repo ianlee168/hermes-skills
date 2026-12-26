@@ -67,6 +67,18 @@ BUN_INSTALL='C:/Users/<user>/.bun' bun upgrade   # ⚠️ 必须带 BUN_INSTALL,
 升级后 `bun add -g` 会提示 `Blocked 1 postinstall`(gbrain 的 scripts/postinstall.ts),**不要执行
 `bun pm -g trust`** ——新版 stats/doctor/search 正常就不需要它。
 
+## 2026-12-26 两个坑（升级报告误报 + cron 撞 3600s）
+
+- 升级报告出现 `⚠️ pglite 资源链接缺失且修复失败,引擎可能不可用` 但 stats/search 都正常 → **误报**：
+  win-python 的 `os.path.isfile()` 穿不过 gbrain/node_modules 里建的相对 symlink（恒 False），
+  bun 却能解析，引擎实际没问题。已改 `ensure_pglite_link()`：链接(islink)在 + 全局
+  `@electric-sql/pglite/dist/pglite.wasm` 在 = ok。核实办法：`gbrain stats` 出 Pages、
+  `gbrain search x` 有命中即可。
+- 12-19、12-22 的 `tool-auto-upgrade-3d` 两次报 `Script timed out after 3600s` → 根因
+  `subprocess.run(timeout=)` 在 Windows 只杀直接子进程(bun.exe)，bun 的子进程还握着管道，
+  communicate 永久等 → 卡到 cron 3600s 超时。已改 `run()` 为 Popen + 超时 `taskkill /PID /T /F`
+  杀整棵树再收尾（4s 超时实测 4.1s 返回）。
+
 ## gbrain 升级（0.42.8.0 → 0.42.73.2 实战，2026-08-07）
 
 ```bash
